@@ -40,19 +40,32 @@ def _score(frame, x0, dy):
     return (g0 == GUARD).mean() * 0.5 + (g1 == GUARD).mean() * 0.5
 
 
+def _score(frame, x0, dy):
+    g0 = _row_bits(frame, x0, GUARD0 + dy)
+    return float((g0 == GUARD).mean())
+
+
 def locate(frame):
-    """Return (dy, dx, guard_score). Coarse pass, then refine around the best."""
+    """Return (dy, dx, guard_score). Coarse pass, refine, with an early exit.
+
+    Scores the top guard row only during the scan (the bottom one is checked
+    once, on the winner) to keep the cost inside a 10 Hz tick.
+    """
     h, w = frame.shape[:2]
     best = (-1.0, 0, 0)
-    for dy in range(-8, 9, 2):
+    for dy in range(-8, 9, 3):
         if GUARD1 + dy + 7 >= h:
             continue
-        for dx in range(-8, 9, 2):
+        for dx in range(-8, 9, 3):
             if BAR_X + dx + WIDTH >= w or BAR_X + dx < 0:
                 continue
             s = _score(frame, BAR_X + dx, dy)
             if s > best[0]:
                 best = (s, dx, dy)
+                if s >= 0.99:
+                    break
+        if best[0] >= 0.99:
+            break
     _, bx, by = best
     for dy in range(by - 1, by + 2):
         if GUARD1 + dy + 7 >= h:

@@ -63,12 +63,11 @@ def main():
 
     while passed + failed < args.frames:
         frames = []
-        fids = []
         for _ in range(CAPTURES):
-            f = np.asarray(hi.readframe(), dtype=np.uint8)
-            b = barcode.decode(f)
-            frames.append(f)
-            fids.append(b["fid"] if b["ok"] else -1)
+            frames.append(np.asarray(hi.readframe(), dtype=np.uint8))
+        # decode only after all reads: decoding between reads drags past the tick
+        fids = [(b["fid"] if b["ok"] else -1) for b in
+                (barcode.decode(f) for f in frames)]
 
         if len(set(fids)) != 1 or fids[0] < 0:
             skipped += 1

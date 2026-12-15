@@ -86,10 +86,10 @@ def main():
         t_tick = time.time()
         frames, fids = [], []
         for _ in range(CAPTURES):
-            f = np.asarray(hi.readframe(), dtype=np.uint8)
-            b = barcode.decode(f)
-            frames.append(f)
-            fids.append(b["fid"] if b["ok"] else -1)
+            frames.append(np.asarray(hi.readframe(), dtype=np.uint8))
+        # decode after all reads: decoding between reads drags past the tick
+        fids = [(b["fid"] if b["ok"] else -1) for b in
+                (barcode.decode(f) for f in frames)]
 
         if len(set(fids)) != 1 or fids[0] < 0:
             # tick straddled a frame change, or the barcode failed the guards
