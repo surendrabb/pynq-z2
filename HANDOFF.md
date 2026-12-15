@@ -6,6 +6,8 @@ Written 2026-12-15 (day 2 of 14; deadline 27 Dec 2026). Read this before touchin
 
 All code, docs and results stay inside `D:\IEEE\paper\1` — that is the repo. Remote copies are deployed by `scp` only; the folder is the source of truth.
 
+**Quest passthrough stream (new, in progress): read `HANDOFF-quest-passthrough.md` for current state before touching that path.**
+
 ```
 BUILD_SPEC.md            the spec (IPs, protocol, phases, acceptance tests)
 PROGRESS-2026-12-14.md   what was fixed and how
