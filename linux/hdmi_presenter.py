@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""HDMI presenter for the cross-vendor voter bench.
+
+Draws one 48x48 test frame per tick, scaled x4 with nearest neighbour, at a
+fixed position, with a 32-bit frame_id barcode above it and a 4-colour
+reference strip below. Logs frame_id,crc32 per frame so the capture side has
+something to compare against.
+
+Runs on the RTX 4080 output (HDMI-A-1) under GNOME/Wayland. The connector is
+forced on via the kernel cmdline (video=HDMI-A-1:1280x720@60e) because the
+eGPU riser carries no HPD; the desktop lays that output out at x=3840.
+
+No dataset is needed yet: without --npy the frame content is derived
+deterministically from frame_id, so capture can be proved bit-exact before the
+models exist. Same code path, same checksum.
+"""
+
+import argparse
+import os
+import sys
+import zlib
+
+import numpy as np
+import pygame
+
+W, H = 1280, 720
+TILE_X, TILE_Y, TILE_S = 64, 96, 192
+BAR_X, BAR_Y, BAR_S = 64, 40, 8
+BAR_GUARD0, BAR_FID, BAR_CRC, BAR_GUARD1 = BAR_Y, BAR_Y + 8, BAR_Y + 16, BAR_Y + 24
+STRIP_X, STRIP_Y = 64, 300
+STRIP_COLOURS = [(255, 255, 255), (128, 128, 128), (255, 0, 0), (0, 255, 0)]
+
+
+def synthetic(frame_id):
+    rng = np.random.default_rng(frame_id)
+    tile = rng.integers(0, 256, size=(48, 48, 3), dtype=np.uint8)
+    # a bright corner makes rotation/mirroring visible at a glance
+    tile[0:6, 0:6] = (255, 255, 255)
+    return tile
+
+
+def tile_from_npy(arr, frame_id):
+    return arr[frame_id % len(arr)]
+
+
+def payload_crc16(tile, frame_id):
+    """16-bit check over the id and the (already halved) payload."""
+    h = zlib.crc32(frame_id.to_bytes(4, "big") + np.ascontiguousarray(tile).tobytes())
+    return h & 0xFFFF
+
+
+def draw_bar_row(surf, y, bits):
+    for i, bit in enumerate(bits):
+        colour = (255, 255, 255) if bit else (0, 0, 0)
+        pygame.draw.rect(surf, colour, (BAR_X + i * BAR_S, y, BAR_S, BAR_S))
+
+
+def draw(surf, tile, frame_id, solid=None, stairs=False):
+    w, h = surf.get_size()
+    if stairs:
+        bw = w // 16
+        for i in range(16):
+            v = i * 17
+            pygame.draw.rect(surf, (v, v, v), (i * bw, 0, bw, h))
+        return
+    if solid is not None:
+        surf.fill((solid, solid, solid))
+        return
+    surf.fill((0, 0, 0))
+
+    py = pygame.surfarray
+    # make_surface indexes [x][y][c]; tile is [row][col][c], so swap the axes or
+    # every tile is blitted transposed (square tiles hide it).
+    up = np.repeat(np.repeat(tile, 4, axis=0), 4, axis=1)
+    big = py.make_surface(np.ascontiguousarray(up.swapaxes(0, 1)))
+    surf.blit(big, (TILE_X, TILE_Y))
+
+    pygame.draw.rect(surf, (255, 255, 255),
+                     (TILE_X - 2, TILE_Y - 2, TILE_S + 4, TILE_S + 4), 2)
+
+    # Barcode: alternating guard row, the frame id, a crc over id+payload, guard.
+    # Guards give the decoder phase lock; the crc means a misread cannot pass
+    # silently. 32 blocks wide, MSB first.
+    guard = [(i & 1) == 1 for i in range(32)]
+    fid_bits = [((frame_id >> (31 - i)) & 1) == 1 for i in range(32)]
+    c16 = payload_crc16(tile, frame_id)
+    crc_bits = [((c16 >> (15 - i)) & 1) == 1 if i < 16 else (i & 1) == 1
+                for i in range(32)]
+    draw_bar_row(surf, BAR_GUARD0, guard)
+    draw_bar_row(surf, BAR_FID, fid_bits)
+    draw_bar_row(surf, BAR_CRC, crc_bits)
+    draw_bar_row(surf, BAR_GUARD1, guard)
+    pygame.draw.rect(surf, (255, 255, 255),
+                     (BAR_X - 2, BAR_GUARD0 - 2, 32 * BAR_S + 4, 4 * BAR_S + 4), 2)
+
+    for i, c in enumerate(STRIP_COLOURS):
+        pygame.draw.rect(surf, c, (STRIP_X + i * 20, STRIP_Y, 16, 16))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--npy", default=None, help="N x 48 x 48 x 3 uint8 array")
+    ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--count", type=int, default=600)
+    ap.add_argument("--fps", type=float, default=60.0)
+    ap.add_argument("--x", type=int, default=3840, help="window x on the layout")
+    ap.add_argument("--y", type=int, default=0)
+    ap.add_argument("--solid", type=int, default=None,
+                    help="fill the window with this grey level instead of drawing")
+    ap.add_argument("--stairs", action="store_true",
+                    help="draw 16 vertical grey bands at 0,17,...,255")
+    ap.add_argument("--size", default="1280x720", help="window WxH, e.g. 640x480")
+    ap.add_argument("--hold", action="store_true",
+                    help="draw one frame then idle, pumping events, until killed")
+    ap.add_argument("--step2", action="store_true",
+                    help="draw levels doubled and even (7-bit payload); the "
+                         "decoder averages each 4x4 block and halves it, which "
+                         "cancels the link's +-1 LSB jitter")
+    args = ap.parse_args()
+
+    if args.x is None:
+        args.x = 3840
+    os.environ.setdefault("SDL_VIDEO_WINDOW_POS", f"{args.x},{args.y}")
+
+    arr = np.load(args.npy) if args.npy else None
+
+    w, h = (int(v) for v in args.size.lower().split("x"))
+    pygame.init()
+    surf = pygame.display.set_mode((w, h), pygame.NOFRAME)
+    pygame.display.set_caption("gtsrb-bench")
+    clock = pygame.time.Clock()
+    print("frame_id,crc32,crc16", flush=True)
+
+    fid = args.start
+    end = args.start + args.count
+    while fid < end:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT or (
+                ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE
+            ):
+                end = fid
+        tile = tile_from_npy(arr, fid) if arr is not None else synthetic(fid)
+        if args.step2:
+            # LSB cleared == doubled halved level, and never clips at 255
+            tile = tile & 0xFE
+        draw(surf, tile, fid, args.solid, args.stairs)
+        pygame.display.flip()
+        print(f"{fid},{zlib.crc32(tile.tobytes()) & 0xFFFFFFFF},"
+              f"{payload_crc16(tile, fid)}", flush=True)
+        fid += 1
+        clock.tick(args.fps)
+        if args.hold and fid >= end:
+            # keep the frame up indefinitely: a long tick() starves event
+            # pumping and GNOME paints an "Is Not Responding" dialog over it
+            while True:
+                for ev in pygame.event.get():
+                    if ev.type == pygame.QUIT:
+                        return 0
+                clock.tick(30)
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

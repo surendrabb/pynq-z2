@@ -1,0 +1,157 @@
+# Capture path — test log
+
+Test record for the GPU → `pynq1` HDMI path. Every result here was produced by
+the scripts in this repo (`linux/hdmi_presenter.py`, `linux/start_presenter.sh`,
+`pynq1/ps/capture_probe.py`) on the bench addresses, 2026-12-14.
+
+Board identity: `.102` = `pynq1` (capture), `.103` = `pynq2` (voter). The cable
+is on `.102`; `.103` reports no signal, which is correct.
+
+## Operating rules discovered the hard way
+
+1. Wayland, so modes go through `gdctl`, never `xrandr`.
+2. The eGPU riser carries **no HPD** (DDC does work, which is why EDID reads
+   succeed and the compositor reports a mode while nothing is transmitted).
+   The connector is held on by the kernel cmdline `video=HDMI-A-1:1280x720@60e`.
+3. The connector is lit **at boot**. Touching `gdctl` mid-run drops it to
+   `disabled` and it will not come back without a reboot, so display config is
+   set once, immediately after the host boots, and then left alone.
+4. Mutter ignores `SDL_VIDEO_WINDOW_POS` and re-centres the window on the 4K
+   primary. `start_presenter.sh` moves the window with `xdotool` after it maps;
+   without that it lands at `+1280+720` inside the primary.
+5. Root + `XILINX_XRT=/usr` are mandatory on the board (`/dev/mem`), and
+   `sys.setrecursionlimit(20000)` is needed to get past metadata pickling.
+6. The board is fragile across repeated overlay loads: `Segmentation fault`,
+   then `Bus error`, until it is rebooted. Reboot between probe batches.
+
+## Tests and results
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Sink EDID on `HDMI-A-1` | Reads `DigilentDVI-2`, preferred 1280×720@60 at 74.25 MHz; byte 0x14 = 0xA1 → 8 bpc, RGB 4:4:4 |
+| 2 | Capture on `.103` | `LookupError: No incoming video signal detected` |
+| 3 | Capture on `.102` | Locks 1280×720, reads `(720,1280,3)` |
+| 4 | `nvidia-smi display_active`, before cmdline force | `Disabled` — GPU not scanning out |
+| 5 | After `video=HDMI-A-1:1280x720@60e` + reboot | connector `enabled`, `display_active` `Enabled`, mode 1280×720@60 |
+| 6 | Window placement via `SDL_VIDEO_WINDOW_POS` alone | Ignored; window lands mid-primary (`+1280+720`) |
+| 7 | Window placement via `xdotool windowmove` | Reliable, `+3840+0` |
+| 8 | Captured content vs drawn content | Geometry correct: barcode blocks measure exactly 8 px, tile at (64,64), strip at y=272 |
+| 9 | Brightness of known levels (255 / 128 white / grey / red / green) | 70 / 36 / 70 / 68 — a uniform ≈×0.27 attenuation |
+| 10 | Same solid frame captured twice | CRCs differ; per-pixel diff max 1, 26.9 % of pixels differ → temporal dither |
+| 11 | Solid 252 (6-bit representable), two captures | mean 62.4 both, CRCs differ |
+| 12 | Solid 248, two captures | mean 61.4 both, but spatial spread 53–71 (≈10 levels), `value>>1` mode = 31 in both |
+| 13 | `PIXEL_BGR` instead of `PIXEL_RGB` | Same attenuation, so not a colour-space issue |
+
+## What the numbers say
+
+- The path transports data and the geometry is exact, so addressing, VDMA and
+  cropping all work.
+- Everything arrives at roughly **one quarter** of its transmitted level
+  (255 → ~63), with **±9 per-pixel spatial noise** that is temporally stable to
+  about ±1.
+- EDID declares 8 bpc and nvidia-drm exposes no `max bpc` property, so the
+  attenuation is not a negotiated 6-bit mode.
+- Consequence: exact 8-bit payload cannot be recovered as things stand. Level
+  sets survive (`>>1` round-trips), individual LSBs do not.
+
+## Likely cause and next test
+
+A quarter-level, noise-carrying capture with correct timing is the signature of
+**marginal TMDS signal integrity** on the receive side — the eGPU riser and the
+current cable are the two suspects, and the riser already fails HPD and trains
+at Gen1 ×4 against Gen4 ×16.
+
+Next, in order:
+
+1. Short, thick HDMI cable direct from the 4080 to `pynq1`, no adapter.
+2. Re-run tests 9–12; if the mean returns to ~255 and the spread collapses, it
+   was the cable.
+3. If it persists, tap the same GPU output into a normal monitor and compare —
+   dim there too means the driver/riser, normal there means the Z2 input PHY.
+4. Provisional payload plan if the noise stays: quantise the test frames to the
+   stable level set and compare on decoded levels rather than raw bytes.
+
+---
+
+# 2026-12-15 — second source box, defect isolated
+
+The 4080/riser suspect was split from the sink with a second, ordinary source:
+the `win` bench PC was replaced as presenter by `192.168.1.101` (RTX 4070, plain
+PCIe slot, Ubuntu 26.04 GNOME/Wayland, no eGPU riser). That board is a diagnostic
+presenter only; Channel A compute stays on `.200`.
+
+## Result
+
+**The defect does not reproduce on the 4070.** The same patterns arrive at full
+scale and full depth, and the payload is byte-exact:
+
+| # | Test | Result |
+|---|---|---|
+| 14 | `video=` force needed? | No — `display_active: Enabled` on a bare slot |
+| 15 | 16-band stairs, 1280×720 | means 0.0, 17.0, 34.0 … 238.2, 254.8; steps 16.56–17.16; monotonic; max_sd 6.05 |
+| 16 | 16-band stairs, 1920×1080 | identical ramp; max_sd **0.27** |
+| 17 | Mode ladder: 640×480, 800×600, 1024×768, 1280×1024 | rejected by the compositor — only 720p60 and 1080p60 are on offer (the EDID's two DTDs) |
+| 18 | Tile at 720p, 3 runs | 100 % exact, max 0 |
+| 19 | Tile at 1080p, 4 runs | 100 % exact, max 0 |
+| 20 | Capture-to-capture, static screen | 78.5 % exact, max 1 → **temporal** LSB jitter, not a fixed pattern |
+| 21 | Source-side double screenshot, static | 100.000 % identical → jitter is in the link, not the compositor |
+
+So the quarter-level attenuation belongs to the 4080 eGPU path. Sink, cable and
+Z2 input PHY are all exonerated, and 1080p60 works here despite the Z2 being
+officially 720p-only.
+
+## Residual defect and the rule that absorbs it
+
+The link delivers ±1 LSB on ≈0.6 % of pixels, biased upward (signed mean +0.16).
+Raw byte equality therefore always fails. Three rules make it exact without any
+tolerance:
+
+1. **Clear the LSB on the wire** (`--step2`, i.e. draw `tile & 0xFE`). That is
+   the same as doubling the halved level and, unlike `tile*2` clipped, never
+   saturates above 127 (clipping cost exactly the upper half: 50.2 % exact,
+   max 128). Payload becomes 7 bit and the LSB carries no information; the
+   decoder's output is the halved value, so the reference is compared as
+   `reference >> 1`.
+2. **Locate the tile, do not trust the nominal coordinate.** The capture can sit
+   a few px off (64,64) and the offset changed between runs (0,0 in one, 1,3 in
+   another), so the decoder must search. Then **average each 4×4 block** and
+   round to the nearest level. The tile is nearest-neighbour ×4, so a block is
+   one source pixel: the average dilutes the jitter 4× and is insensitive to the
+   residual misplacement.
+3. **Discard the first reads after `start()`** — one VDMA pool buffer is never
+   refreshed and returns a stale frame. The library documents this; it is
+   mandatory here.
+
+With a single sample and plain `>>1` the same frames give 99.3–99.8 %; with rules
+1–3 they give **100 %, max 0**, repeatably (9/9 runs).
+
+| # | Test | Result |
+|---|---|---|
+| 22 | First `--step2` build used `tile*2` clipped at 254 | 50.2 % exact, max 128 — everything above 127 saturated. Fixed to `tile & 0xFE` (same as doubling the halved level, no clipping). |
+| 23 | Final chain: `--step2` presenter + locate + block mean, 2 runs | **100 % exact, max 0**, tile found at (64,64) |
+
+Note the decoder's output is the halved value, so the reference is compared as
+`reference >> 1`; comparing against `reference & 0xFE` is wrong by a factor of two.
+
+## Presenter defects fixed this session
+
+- `make_surface` indexes `[x][y]`, the tile is `[row][col]` → every tile was
+  blitted transposed. Square tiles hid it; mean error 82 levels. Fixed with
+  `swapaxes` before the blit.
+- Window landed at `+0+42` under the GNOME top bar, so the tile was never at
+  (64,64). `xdotool search --name` finds nothing on this build; the id is taken
+  from `xwininfo` and the move is by id. Window is pinned to +0+0 at the mode
+  size.
+- A multi-minute `clock.tick` starved event handling and GNOME painted an
+  "Is Not Responding" dialog across the middle. `--hold` now pumps events at
+  30 Hz instead.
+- `pygame.FULLSCREEN` under XWayland did **not** give a clean scanout — it must
+  stay a windowed `NOFRAME` surface moved to +0+0.
+
+## Still open
+
+- 4080 record: the cable has to move back to `.200`, which reboots and needs
+  `video=HDMI-A-1:1280x720@60e` to light the connector, then the same stairs
+  should show the ~63/255 attenuation. Not yet re-run.
+- Z2→Z2 loopback (`tests/hdmi_loopback.py`) as an independent sink check.
+- The 1,000-frame gate still has to be run with a moving frame id + barcode.

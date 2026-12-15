@@ -1,0 +1,26 @@
+# build and runtime artefacts — the repo holds code and logs, not data
+__pycache__/
+*.pyc
+*.pyo
+
+# board / signal dumps
+*.npy
+*.ppm
+*.png
+*.bin
+*.bit
+*.hwh
+*.xsa
+
+# overlays and runs
+runs/
+*.log
+
+# model artefacts (weights are fetched/built, not committed)
+models/*.pt
+models/*.onnx
+
+# editor / OS noise
+.vscode/
+.DS_Store
+Thumbs.db
