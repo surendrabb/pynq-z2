@@ -1,0 +1,69 @@
+# Quest passthrough stream — interfaces
+
+Quest 3 RGB passthrough camera → Windows receiver → Pi / bench2 presenter →
+PYNQ HDMI capture. This is the *transport* layer only; nothing here decides
+what the pixels mean.
+
+```
+Quest (Unity, UDP 9100) --> win (reassemble, latest.jpg, TCP fan-out)
+                                 |--> pi :9200      (passthrough_sink.py -> files)
+                                 |--> bench2 :9201  (hdmi_presenter.py --quest)
+                                             |
+                                             +--> HDMI --> pynq1 channel_c.py
+```
+
+## Wire format (Quest → win)
+
+16-bit chunks of one JPEG per frame, 1400 B datagrams, 28-byte little-endian
+header: magic `QSF1`, frame id, chunk index/count, payload len, frame bytes,
+width, height, send epoch-ms, quality, fps, reserved. A frame is dropped if any
+chunk is missing; `latest.jpg` only ever holds a complete frame.
+
+TCP fan-out to the sinks is length-prefixed (`u32` + JPEG), reconstructed
+frames only.
+
+## Sender (Quest 3, Horizon OS ≥ 74)
+
+`quest/Streamer` — Unity 6, `com.meta.xr.mrutilitykit` `PassthroughCameraAccess`
+(left eye, 1280×720). Config by intent extra, persisted to PlayerPrefs:
+
+```
+adb shell am start -n com.ieee.bench.passthroughstream/com.unity3d.player.UnityPlayerGameActivity \
+    --es host 192.168.8.7 --ei port 9100 --ei fps 10 --ei quality 75
+```
+
+Capture needs `horizonos.permission.HEADSET_CAMERA`; grant it once with
+`adb shell pm grant com.ieee.bench.passthroughstream horizonos.permission.HEADSET_CAMERA`.
+Build with `-executeMethod Bench.Editor.ProjectSetup.ConfigureAndBuild`.
+
+Guardian/lock-screen dialogs block launches on Horizon OS, so wake and:
+`adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`.
+
+Known limits: ~5–6 fps at 720p q75 (encode is on the main thread), so a 10 Hz
+tick re-shows a frame. One-way lag carries a fixed ~2 s device/PC clock offset;
+use the reported jitter, not the absolute.
+
+## Receiver (win)
+
+```
+python win/quest_passthrough_receiver.py --listen 192.168.8.7 --port 9100 \
+    --out runs/passthrough/frames --forward 192.168.1.51:9200 192.168.1.101:9201
+```
+
+`--save-every N` writes every Nth frame. Forwarding reconnects and drops frames
+while a sink is down; it never blocks the receive path.
+
+## Pi sink
+
+`pi/passthrough_sink.py` — TCP :9200, `latest.jpg` plus `--save-every`.
+
+## Bench2 presenter
+
+`linux/start_quest_presenter.sh [port] [fps]` runs `hdmi_presenter.py --quest`,
+which decodes the forwarded frame, scales it to 48×48, and draws it into the
+existing 192×192 tile slot with the barcode, colour strip and `--step2` levels,
+so `channel_c.py` needs no change. `--dump-every` keeps composed frames for
+inspection.
+
+Prerequisite: `1280x720@60` full range on `HDMI-1` and a seated cable — check
+`/sys/class/drm/card1-HDMI-A-1/status` says `connected` before starting.

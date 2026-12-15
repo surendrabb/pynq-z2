@@ -24,3 +24,14 @@ models/*.onnx
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Unity project artefacts (the Streamer is built, not checked in)
+quest/Streamer/Library/
+quest/Streamer/Temp/
+quest/Streamer/Obj/
+quest/Streamer/Logs/
+quest/Streamer/UserSettings/
+quest/Streamer/Build/
+quest/Streamer/*.log
+*.csproj
+*.sln

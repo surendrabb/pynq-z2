@@ -16,8 +16,12 @@ models exist. Same code path, same checksum.
 """
 
 import argparse
+import io
 import os
+import socket
+import struct
 import sys
+import threading
 import zlib
 
 import numpy as np
@@ -29,6 +33,74 @@ BAR_X, BAR_Y, BAR_S = 64, 40, 8
 BAR_GUARD0, BAR_FID, BAR_CRC, BAR_GUARD1 = BAR_Y, BAR_Y + 8, BAR_Y + 16, BAR_Y + 24
 STRIP_X, STRIP_Y = 64, 300
 STRIP_COLOURS = [(255, 255, 255), (128, 128, 128), (255, 0, 0), (0, 255, 0)]
+
+
+class QuestReceiver(threading.Thread):
+    """TCP sink for forwarded Quest passthrough frames (length-prefixed JPEG).
+
+    Keeps the newest frame downscaled to 48x48 with nearest neighbour; the draw
+    path then scales it x4 into the same 192 px tile the decoder already knows.
+    """
+
+    MAX_FRAME = 4 << 20
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.port = port
+        self._tile = None
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def tile(self):
+        with self._lock:
+            return None if self._tile is None else self._tile.copy()
+
+    def received(self):
+        with self._lock:
+            return self._seq
+
+    def run(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", self.port))
+        srv.listen(1)
+        print(f"quest receiver on {self.port}", flush=True)
+        while True:
+            conn, addr = srv.accept()
+            print(f"quest source {addr[0]}:{addr[1]}", flush=True)
+            try:
+                while True:
+                    head = self._recv(conn, 4)
+                    if head is None:
+                        break
+                    (size,) = struct.unpack("<I", head)
+                    if not 0 < size <= self.MAX_FRAME:
+                        break
+                    frame = self._recv(conn, size)
+                    if frame is None:
+                        break
+                    surf = pygame.image.load(io.BytesIO(frame), "frame.jpg")
+                    small = pygame.transform.scale(surf, (48, 48))
+                    tile = np.ascontiguousarray(
+                        pygame.surfarray.array3d(small).swapaxes(0, 1))
+                    with self._lock:
+                        self._tile = tile
+                        self._seq += 1
+            except OSError as exc:
+                print(f"quest source error: {exc}", flush=True)
+            finally:
+                conn.close()
+                print("quest source gone", flush=True)
+
+    @staticmethod
+    def _recv(conn, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return bytes(buf)
 
 
 def synthetic(frame_id):
@@ -112,6 +184,14 @@ def main():
     ap.add_argument("--size", default="1280x720", help="window WxH, e.g. 640x480")
     ap.add_argument("--hold", action="store_true",
                     help="draw one frame then idle, pumping events, until killed")
+    ap.add_argument("--quest", action="store_true",
+                    help="tile content comes from forwarded Quest passthrough "
+                         "frames on --quest-port instead of the dataset; runs "
+                         "until killed")
+    ap.add_argument("--quest-port", type=int, default=9201)
+    ap.add_argument("--dump-every", type=int, default=0,
+                    help="save the composed 1280x720 surface every Nth drawn frame")
+    ap.add_argument("--dump-dir", default="/tmp/presenter")
     ap.add_argument("--step2", action="store_true",
                     help="draw levels doubled and even (7-bit payload); the "
                          "decoder averages each 4x4 block and halves it, which "
@@ -124,6 +204,11 @@ def main():
 
     arr = np.load(args.npy) if args.npy else None
 
+    quest = None
+    if args.quest:
+        quest = QuestReceiver(args.quest_port)
+        quest.start()
+
     w, h = (int(v) for v in args.size.lower().split("x"))
     pygame.init()
     surf = pygame.display.set_mode((w, h), pygame.NOFRAME)
@@ -133,23 +218,31 @@ def main():
 
     fid = args.start
     end = args.start + args.count
-    while fid < end:
+    while args.quest or fid < end:
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT or (
                 ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE
             ):
-                end = fid
-        tile = tile_from_npy(arr, fid) if arr is not None else synthetic(fid)
+                return 0
+        if quest is not None:
+            tile = quest.tile()
+            if tile is None:
+                tile = synthetic(fid)
+        else:
+            tile = tile_from_npy(arr, fid) if arr is not None else synthetic(fid)
         if args.step2:
             # LSB cleared == doubled halved level, and never clips at 255
             tile = tile & 0xFE
         draw(surf, tile, fid, args.solid, args.stairs)
         pygame.display.flip()
+        if args.dump_every and fid % args.dump_every == 0:
+            os.makedirs(args.dump_dir, exist_ok=True)
+            pygame.image.save(surf, os.path.join(args.dump_dir, f"d{fid:05d}.png"))
         print(f"{fid},{zlib.crc32(tile.tobytes()) & 0xFFFFFFFF},"
               f"{payload_crc16(tile, fid)}", flush=True)
         fid += 1
         clock.tick(args.fps)
-        if args.hold and fid >= end:
+        if args.hold and not args.quest and fid >= end:
             # keep the frame up indefinitely: a long tick() starves event
             # pumping and GNOME paints an "Is Not Responding" dialog over it
             while True:

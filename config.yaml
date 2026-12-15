@@ -1,0 +1,56 @@
+# Single source of truth for bench addresses, ports, rates and shared constants.
+# Every node reads this; nothing may hard-code an address. Senders must bind the
+# node's bench address (never 0.0.0.0) so traffic cannot leak over Wi-Fi.
+
+tick:
+  rate_hz: 10                  # start here; 20 only if every channel keeps up
+  voter_deadline_ms: 150
+  run_seed: 20261215
+  frame_count: 1000
+
+nodes:
+  pi:     {bench: 192.168.1.51,  role: orchestrator, iface: eth0}
+  bench2: {bench: 192.168.1.101, role: presenter,    iface: enp4s0}
+  pynq1:  {bench: 192.168.1.102, role: channel_c,    iface: eth0}
+  pynq2:  {bench: 192.168.1.103, role: voter,        iface: eth0}
+  linux:  {bench: 192.168.1.200, role: channel_a,    iface: enp1s0}
+  win:    {bench: 192.168.1.201, role: channel_b,    iface: "Ethernet 2"}
+
+ports:
+  voter_udp: 6000              # all channel results
+  collector_udp: 6001          # verdicts + raw records
+  relay_udp: 6002              # verdicts forwarded to the Quest
+  tick_udp: 5000               # tick broadcast from pi
+  control_tcp: 7000            # per-node start/stop/fault, JSON lines
+  quest_tcp: 8765              # Quest <-> win relay, via adb reverse
+
+voter:
+  # 99.99th percentile of normal no-fault divergence, filled by analysis/.
+  # Placeholders until Phase 3 measures them; A and B are the same model on
+  # different vendors, C is label-only and D forges results.
+  tau_a_b: 0.35
+  tau_a_d: 0.35
+  tau_b_d: 0.35
+  mode: "2oo3-a-b-c"           # 1oo2-same-gpu | 1oo2-a-b | 2oo3-a-b-c | 2oo4
+
+capture:
+  width: 1280
+  height: 720
+  fps: 60
+  tile_x: 64
+  tile_y: 96
+  tile_px: 192
+  tile_src: 48
+  scale: 4
+  captures_per_tick: 3         # jitter average; fits 10 Hz, not 20 Hz
+
+model:
+  input: 48
+  classes: 43
+  # applied identically on every channel so decoder/normalisation differences
+  # cannot contaminate the cross-vendor comparison
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+
+alarm_budget:
+  per_operator_hour: 6         # EEMUA 191 operating point = 1 per 10 min
