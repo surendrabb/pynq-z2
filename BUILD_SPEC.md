@@ -67,7 +67,7 @@ Destinations: voter = 192.168.1.103, collector = 192.168.1.51, relay = 192.168.1
 | k | u8 | 5 |
 | class_ids | u8[5] | GTSRB has 43 classes |
 | logits_q | i16[5] | logit × 256, saturated |
-| pad | u8[2] | |
+| pad | u8[3] | spec originally said `u8[2]`, which totals 39; the 3rd byte makes the table and the wire 40 |
 | crc32 | u32 | over all previous bytes |
 
 Implement the same struct in: Python (`common/protocol.py`), C header (`common/protocol.h`, for PYNQ PS/HLS), C# (`quest/Assets/Scripts/Protocol.cs`). Unit test: round-trip encode/decode identical across all three.

@@ -3,11 +3,12 @@
 
 Layout matches linux/hdmi_presenter.py: four 8x8 rows of 32 blocks at x=64 and
 y=40, 48, 56, 64 — alternating guard, frame id (MSB first), crc16 (MSB first,
-upper 16 blocks), alternating guard. Every block is averaged over its inner
-6x6 and thresholded at 128, the same jitter treatment the tile gets.
+upper 16 blocks), alternating guard. Each block is averaged over its inner 6x6
+and thresholded at 128, the same jitter treatment the tile gets.
 
-The strip is located by scoring the guard rows, so a placement error of several
-pixels does not matter. A bad guard score means "no barcode here", not a guess.
+The strip is located by scoring the guard rows, coarsely then refined, so a
+placement error of several pixels does not matter. A bad guard score means
+"no barcode here" rather than a guess.
 """
 
 import numpy as np
@@ -18,39 +19,50 @@ FID = BAR_Y + 8
 CRC = BAR_Y + 16
 GUARD1 = BAR_Y + 24
 NBLK = 32
+WIDTH = NBLK * BAR_S
 
 GUARD = np.array([(i & 1) == 1 for i in range(NBLK)])
 
 
-def _samples(frame, dx, dy, row_y):
-    """Inner 6x6 of every block in one row → (32, 6, 6, 3) region means."""
-    y0 = row_y + dy + 1
-    out = np.empty(NBLK)
-    for i in range(NBLK):
-        x0 = BAR_X + dx + i * BAR_S + 1
-        out[i] = frame[y0:y0 + 6, x0:x0 + 6].mean()
-    return out
+def _row_means(frame, x0, y0):
+    """Per-block means for one 8px row, inner 6x6 only."""
+    reg = frame[y0 + 1:y0 + 7, x0:x0 + WIDTH].mean(axis=2)     # (6, 256)
+    return reg.mean(axis=0).reshape(NBLK, BAR_S).mean(axis=1)  # (32,)
 
 
-def _bits(frame, dx, dy, row_y):
-    return _samples(frame, dx, dy, row_y) >= 128.0
+def _row_bits(frame, x0, y0):
+    return _row_means(frame, x0, y0) >= 128.0
+
+
+def _score(frame, x0, dy):
+    g0 = _row_bits(frame, x0, GUARD0 + dy)
+    g1 = _row_bits(frame, x0, GUARD1 + dy)
+    return (g0 == GUARD).mean() * 0.5 + (g1 == GUARD).mean() * 0.5
 
 
 def locate(frame):
-    """Return (dx, dy, guard_score) for the best guard match."""
+    """Return (dy, dx, guard_score). Coarse pass, then refine around the best."""
     h, w = frame.shape[:2]
     best = (-1.0, 0, 0)
-    for dy in range(-8, 9):
+    for dy in range(-8, 9, 2):
         if GUARD1 + dy + 7 >= h:
             continue
-        for dx in range(-8, 9):
-            if BAR_X + dx + NBLK * BAR_S - 1 >= w:
+        for dx in range(-8, 9, 2):
+            if BAR_X + dx + WIDTH >= w or BAR_X + dx < 0:
                 continue
-            g0 = _bits(frame, dx, dy, GUARD0)
-            g1 = _bits(frame, dx, dy, GUARD1)
-            score = (g0 == GUARD).mean() * 0.5 + (g1 == GUARD).mean() * 0.5
-            if score > best[0]:
-                best = (score, dx, dy)
+            s = _score(frame, BAR_X + dx, dy)
+            if s > best[0]:
+                best = (s, dx, dy)
+    _, bx, by = best
+    for dy in range(by - 1, by + 2):
+        if GUARD1 + dy + 7 >= h:
+            continue
+        for dx in range(bx - 1, bx + 2):
+            if BAR_X + dx + WIDTH >= w or BAR_X + dx < 0:
+                continue
+            s = _score(frame, BAR_X + dx, dy)
+            if s > best[0]:
+                best = (s, dx, dy)
     return best[2], best[1], best[0]
 
 
@@ -59,8 +71,9 @@ def decode(frame, min_guard=0.94):
     dy, dx, score = locate(frame)
     if score < min_guard:
         return {"ok": False, "reason": "guard", "guard": score}
-    fid_bits = _bits(frame, dx, dy, FID)
-    crc_bits = _bits(frame, dx, dy, CRC)[:16]
+    x0 = BAR_X + dx
+    fid_bits = _row_bits(frame, x0, FID + dy)
+    crc_bits = _row_bits(frame, x0, CRC + dy)[:16]
     fid = 0
     for b in fid_bits:
         fid = (fid << 1) | int(b)
