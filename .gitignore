@@ -32,6 +32,7 @@ quest/Streamer/Obj/
 quest/Streamer/Logs/
 quest/Streamer/UserSettings/
 quest/Streamer/Build/
+quest/Streamer/.utmp/
 quest/Streamer/*.log
 *.csproj
 *.sln
