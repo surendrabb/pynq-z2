@@ -79,56 +79,71 @@ class Stats:
 
 
 class Forwarder(threading.Thread):
-    """Length-prefixed TCP fan-out. Reconnects; drops frames while down."""
+    """Length-prefixed TCP fan-out. Retries each target independently, so one
+    live sink never masks a dead one, and drops frames while a target is down."""
+
+    RETRY_S = 3.0
 
     def __init__(self, targets: list[tuple[str, int]]) -> None:
         super().__init__(daemon=True)
         self.targets = targets
-        self.socks: list[socket.socket] = []
+        self.socks: dict[tuple[str, int], socket.socket] = {}
+        self.next_attempt: dict[tuple[str, int], float] = {t: 0.0 for t in targets}
         self.lock = threading.Lock()
         self.latest: bytes | None = None
         self.event = threading.Event()
         self.sent = 0
 
-    def _connect(self) -> None:
-        for host, port in self.targets:
-            try:
-                s = socket.create_connection((host, port), timeout=3.0)
-                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                with self.lock:
-                    self.socks.append(s)
-                print(f"[fwd] connected {host}:{port}", flush=True)
-            except OSError as exc:
-                print(f"[fwd] {host}:{port} unavailable: {exc}", flush=True)
+    def _try_connect(self, target: tuple[str, int]) -> None:
+        now = time.monotonic()
+        if now < self.next_attempt.get(target, 0.0):
+            return
+        self.next_attempt[target] = now + self.RETRY_S
+        host, port = target
+        try:
+            s = socket.create_connection((host, port), timeout=3.0)
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with self.lock:
+                self.socks[target] = s
+            print(f"[fwd] connected {host}:{port}", flush=True)
+        except OSError as exc:
+            print(f"[fwd] {host}:{port} unavailable: {exc}", flush=True)
 
     def run(self) -> None:
         while True:
             if not self.targets:
                 time.sleep(1.0)
                 continue
-            if not self.socks:
-                self._connect()
-                if not self.socks:
-                    time.sleep(3.0)
-                    continue
-            self.event.wait(1.0)
+            for target in list(self.targets):
+                with self.lock:
+                    if target in self.socks:
+                        continue
+                self._try_connect(target)
+
+            self.event.wait(0.5)
             self.event.clear()
             payload = self.latest
             if payload is None:
                 continue
+
             dead = []
             with self.lock:
-                for s in self.socks:
+                for target, s in list(self.socks.items()):
                     try:
                         s.sendall(struct.pack("<I", len(payload)) + payload)
                     except OSError:
-                        dead.append(s)
-                for s in dead:
-                    self.socks.remove(s)
-                    s.close()
+                        dead.append(target)
+                for target in dead:
+                    s = self.socks.pop(target)
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+                    self.next_attempt[target] = 0.0
             if dead:
                 print(f"[fwd] lost {len(dead)} target(s)", flush=True)
-            self.sent += 1 if not dead else 0
+            else:
+                self.sent += 1
 
     def push(self, jpeg: bytes) -> None:
         self.latest = jpeg

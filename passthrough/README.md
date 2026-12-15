@@ -1,0 +1,88 @@
+# passthrough — thin launchers for the Quest stream chain
+
+One script per node, in bring-up order. These only wrap the real code, so
+nothing diverges: the canonical files stay where they belong
+(`win/`, `pi/`, `linux/`, `pynq1/ps/`, `quest/Streamer`).
+
+Topology:
+
+```
+Quest --UDP 9100--> PC --TCP 9200--> pi (files)
+                        --TCP 9201--> bench2 (tile on HDMI) --> pynq1 channel_c.py
+```
+
+## 1. Deploy (PC, once per change)
+
+```
+PASS_PI=apple PASS_BENCH=Test@123 PASS_BOARD=xilinx ./passthrough/deploy_remote.sh
+```
+
+Copies the sink, presenter, probe and HPD-hold script to the three nodes and
+makes the launchers executable. Add `--start` to also bring the sinks up.
+
+## 2. PC receiver
+
+```
+passthrough/start_pc.cmd          # or ./passthrough/start_pc.sh
+```
+
+Binds 192.168.8.7:9100 and forwards to both sinks. Leave it running.
+
+## 3. Pi sink (on the Pi)
+
+```
+./passthrough/start_pi.sh
+```
+
+## 4. Board HPD hold (on the board, must be first)
+
+```
+echo xilinx | sudo -S -p '' env PYTHONPATH=/home/xilinx ./passthrough/start_board.sh hold
+```
+
+The board only asserts HPD from the receiver init, and the host only enables
+its output when HPD is present. Start this before touching the mode.
+
+## 5. Presenter (on bench2)
+
+```
+./passthrough/start_presenter.sh
+```
+
+Writes composed frames to `/tmp/presenter` for inspection.
+
+## 6. Host mode (on bench2)
+
+```
+gdctl set -L -M HDMI-1 -m 1280x720@60.000 -s 1 -r full -p
+```
+
+Only after `cat /sys/class/drm/card1-HDMI-A-1/status` says `connected`.
+
+## 7. Quest app
+
+```
+adb shell am broadcast -a com.oculus.vrpowermanager.prox_close
+adb shell am start -n com.ieee.bench.passthroughstream/com.unity3d.player.UnityPlayerGameActivity \
+    --es host 192.168.8.7 --ei port 9100 --ei fps 10
+```
+
+## 8. Capture (on the board, presenter must be running)
+
+```
+echo xilinx | sudo -S -p '' env PYTHONPATH=/home/xilinx ./passthrough/start_board.sh capture
+```
+
+Stops nothing else; it takes the VDMA, so stop the HPD-hold process first.
+
+## Notes
+
+- `pynq` is a source tree on the boards: `PYTHONPATH=/home/xilinx` is mandatory.
+- Both boards share a host key; the same `HostKey` value covers `.102` and `.103`.
+- Lag columns carry a fixed ~2 s Quest/PC clock offset — use jitter, not the
+  absolute.
+- Bitstream: drop a `.bit` in `pynq1/bitstream/` and deploy pushes it as the
+  board's base overlay; with none present the deploy logs the live checksum
+  instead. See that folder's README.
+- The boards wedge on repeated capture (segfault, then off the network). If SSH
+  stops answering, power-cycle before continuing; don't probe a wedged board.
