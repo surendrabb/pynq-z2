@@ -81,8 +81,9 @@ for f in hdmi_hpd_hold.py hdmi_passthrough.py capture_probe.py; do
         "/home/$BOARD_USER/bench/$f"
 done
 copy "$BOARD_HOST" "$BOARD_USER" "$BOARD_KEY" "$PASS_BOARD" "$ROOT/passthrough/start_board.sh" \
-    "/home/$BOARD_USER/start_board.sh"
-remote "$BOARD_HOST" "$BOARD_USER" "$BOARD_KEY" "$PASS_BOARD" "chmod +x /home/$BOARD_USER/start_board.sh"
+    "/home/$BOARD_USER/bench/start_board.sh"
+remote "$BOARD_HOST" "$BOARD_USER" "$BOARD_KEY" "$PASS_BOARD" \
+    "chmod +x /home/$BOARD_USER/bench/start_board.sh"
 
 if [ "$START" = "--start" ]; then
     echo "== starting sinks"
