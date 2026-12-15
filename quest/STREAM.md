@@ -68,6 +68,18 @@ inspection.
 Prerequisite: `1280x720@60` full range on `HDMI-1` and a seated cable — check
 `/sys/class/drm/card1-HDMI-A-1/status` says `connected` before starting.
 
+## Hardware note: DVI, not HDMI
+
+The PYNQ-Z2 has **no HDMI receiver chip**. The `DVI2RGB` IP accepts DVI-format
+TMDS only. NVIDIA sources ignore the DVI EDID the board presents and send HDMI
+format, so the receiver either never syncs or locks the clock with the data
+enable stuck low — reported as `No incoming video signal detected`, sometimes as
+`Bus error (core dumped)` on `configure()`.
+
+Fix: put an **HDMI→DVI adapter** (or a DVI cable) on the host side, or an
+active/retransmitting HDMI cable. That is the documented workaround for this
+class of board, and it also removes the intermittent "worked earlier" behaviour.
+
 ## Bench bring-up order (matters)
 
 The PYNQ only asserts HPD while its HDMI receiver is initialised, and the

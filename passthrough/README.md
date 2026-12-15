@@ -86,3 +86,7 @@ Stops nothing else; it takes the VDMA, so stop the HPD-hold process first.
   instead. See that folder's README.
 - The boards wedge on repeated capture (segfault, then off the network). If SSH
   stops answering, power-cycle before continuing; don't probe a wedged board.
+- **The Z2 has no HDMI receiver chip**: `DVI2RGB` takes DVI-format TMDS only, so
+  an NVIDIA source can fail to lock or core-dump `configure()`. Use an
+  HDMI→DVI adapter on the host side. Symptom when missing: `No incoming video
+  signal detected`, or a `Bus error`.
