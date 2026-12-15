@@ -68,6 +68,33 @@ inspection.
 Prerequisite: `1280x720@60` full range on `HDMI-1` and a seated cable — check
 `/sys/class/drm/card1-HDMI-A-1/status` says `connected` before starting.
 
+## Ethernet hedge: channel C without the HDMI receiver (built 2026-12-16)
+
+The Z2 has no HDMI receiver, so the tile is handed to the board over TCP instead
+of being displayed and captured. The presenter still drives HDMI for the monitor,
+but the channel's input is now a socket; nothing downstream of the tile decoder
+changes.
+
+```
+win --TCP 9201--> bench2 presenter --TCP 9300--> pynq2 channel_c.py
+                        |                              (tile -> model -> packet)
+                        +--> HDMI-1 (monitor only, optional)
+```
+
+Presenter: `NET_TILE=192.168.1.103:9300 start_quest_presenter.sh` (or
+`hdmi_presenter.py --quest --net-tile HOST:PORT`). Board:
+`channel_c.py --net 192.168.1.103:9300`. Record framing, the crc convention and
+the newest-wins behaviour are in `pynq1/ps/net_source.py` and
+`linux/tile_sender.py`; `tests/test_net_tile.py` covers them on loopback.
+
+Paper framing: this channel is *networked*, not *captured*. The 48x48 payload is
+built on the presenter, so the path proves transport integrity (crc) and model
+timing, but not the HDMI hop. HDMI remains the intended path; this is the one
+that is runnable now.
+
+Measured 2026-12-16: 600 tiles, 0 failures after connect (12 starved ticks at
+start-up), 6 fps source against a 10 Hz tick.
+
 ## Hardware note: DVI, not HDMI
 
 The PYNQ-Z2 has **no HDMI receiver chip**. The `DVI2RGB` IP accepts DVI-format
@@ -97,6 +124,28 @@ sudo update-grub
 Conclusion: NVIDIA + Z2 needs an **active** retransmitting element (adapter with
 a chip, or an HDMI splitter). A passive barrel only works if the GPU already
 frames as DVI from the EDID, which this one does not do reliably.
+
+### What the web says (2026-12-16), and what it settles
+
+- HDMI 1.3a §8.3.3: a source must treat a sink as **DVI** unless the E-EDID has a
+  CEA extension carrying an HDMI VSDB (OUI 0x000C03). The board's EDID has no CEA
+  block, so a compliant source *should* already send DVI — NVIDIA evidently does
+  not, or not reliably.
+- Xilinx/PYNQ issue #475 (hasegaw): "DVI2RGB accepts DVI data format only ...
+  some sources ignore DDC and transmit in HDMI data format ... DVI2RGB can lock
+  the pixel clock but no inputs from HDMI port (**VDE always 0**)." Also: a
+  retransmitting splitter is the fix for the clock-sync half, an HDMI→DVI
+  converter for the framing half. `hasegaw/PYNQ` branch `edid_for_wiiu` patches
+  dvi2rgb to accept HDMI-with-audio — but that is a Vivado rebuild of the
+  overlay, i.e. it belongs with the unresolved 2022.1-vs-2024.1 decision.
+- Digilent forum 22918 (elodg): spurious VDE in blanking = "non-DVI data being
+  sent by the Source"; the decoder only treats the four DVI tokens as blanking,
+  so every HDMI guard-band/data-island word decodes as active video.
+- `video=...D` (DRM_FORCE_ON_DIGITAL) only forces the connector *on* and, on
+  DVI-I, picks the digital encoder (nvidia-drm `__nv_drm_detect_encoder`). It
+  does **not** switch the wire protocol.
+
+So: adapter first, patched-IP overlay second, Ethernet path meanwhile.
 
 
 ## Bench bring-up order (matters)

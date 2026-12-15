@@ -17,9 +17,14 @@ protocol and the bring-up order. This file is state, not design.
 ## What does not work
 
 `pynq1`/`pynq2` HDMI **in** never locks against `.101` (RTX 4070, native HDMI).
+Re-verified 2026-12-16 with the fake-EDID hack reverted: connector enabled, 720p
+and 1080p full range, still `No incoming video signal detected`.
 `configure()` times out after ~40 s with `No incoming video signal detected` and
 the process often dies with `Bus error`. Root cause: the Z2 has **no HDMI
 receiver chip** — `dvi2rgb` is a DVI-only core, and NVIDIA frames as HDMI.
+
+Channel C is therefore served over Ethernet now (see `quest/STREAM.md`) and gated
+at 1000/1000. Hardware and IP-level options are in "Next actions".
 
 Software was exhausted: DVI-only 128-byte base EDID (no CEA block) installed via
 `drm.edid_firmware`, plus `video=HDMI-A-1:640x480@60D`. EDID loads and 640x480
@@ -41,17 +46,19 @@ survives. Still no lock.
 
 ## Next actions
 
-1. **Hardware (in progress):** powered HDMI splitter bought. Wire GPU → splitter
-   IN, OUT1 → board HDMI IN, OUT2 → monitor, power the splitter. Then the usual
-   order: board `hold` → `enable_host_output.sh` → presenter → `start_quest.sh`
-   → board `capture`, and this time expect a lock.
-2. **Ethernet hedge (agreed, not started):** PS-side receive into a CMA buffer
-   that `channel_c.py` reads, removing HDMI IN entirely. Roughly: TCP/UDP server
-   on the board, decode or take raw 48×48 payload, write into the contiguous
-   numpy/CMA buffer, reuse the existing decode + model + packet path. Keeps the
-   channel networked rather than captured — note that for the paper's framing.
-3. Only after a real decode: fault hooks (drop/stale/delay), `adb_manager.py`
-   wiring, `config.yaml` entries, `collector.py` records.
+1. **Ethernet path: DONE and gated** (2026-12-16). Presenter `--net-tile` →
+   board `channel_c.py --net`; 1000/1000 tiles, 0 faults. See `quest/STREAM.md`.
+   Nothing further needed here except the fault hooks.
+2. **Hardware:** splitter arrives 17 Dec. Wire GPU → splitter IN, OUT1 → board
+   IN, OUT2 → monitor. Order: board `hold` → connector `enabled` → mode 720p
+   full → presenter → `capture`. The splitter fixes the clock-sync half only;
+   DVI framing still needs the HDMI→DVI adapter (HDMI 1.3a §8.3.3, PYNQ #475).
+   Read the frontend status GPIO to tell "clock but no VDE" from "no clock".
+3. Second software option if the adapter is slow: `hasegaw/PYNQ`
+   `edid_for_wiiu` patches dvi2rgb to accept HDMI — needs the Vivado rebuild
+   decision made first.
+4. Fault hooks (drop/stale/delay), `adb_manager.py` wiring, `collector.py`
+   records, and board clock sync to the Pi (board currently thinks it is 2022).
 
 ## Traps that cost time today
 

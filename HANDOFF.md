@@ -6,7 +6,7 @@ Written 2026-12-15 (day 2 of 14; deadline 27 Dec 2026). Read this before touchin
 
 All code, docs and results stay inside `D:\IEEE\paper\1` — that is the repo. Remote copies are deployed by `scp` only; the folder is the source of truth.
 
-**Quest passthrough stream (new, in progress): read `HANDOFF-quest-passthrough.md` for current state before touching that path.**
+**Quest passthrough stream: read `HANDOFF-quest-passthrough.md` first. Channel C is currently served over Ethernet, not HDMI — the Z2 has no receiver chip and NVIDIA frames as HDMI; an HDMI→DVI adapter is the missing part (see `quest/STREAM.md`).**
 
 ```
 BUILD_SPEC.md            the spec (IPs, protocol, phases, acceptance tests)
@@ -53,10 +53,11 @@ This PC (`.201`) had four `/32` host routes for `.101/.102/.200/.201` pointing a
 
 1. **4080 eGPU HDMI path attenuates levels to ≈¼ (255 → ~63) with σ≈3.2.** Not negotiated depth: EDID says 8 bpc, nvidia-drm exposes no `max bpc`. A cable change did **not** help. Established 2026-12-15 by driving the same patterns from a plain-slot 4070 (`.101`), where the full 0–255 ramp arrives intact and tiles decode byte-exact — so it is the riser, not the sink, cable or Z2 PHY. **Present from `.101`, not `.200`.**
 2. **Residual link jitter ±1 LSB** on ~0.6 % of pixels, upward-biased and temporal (static-screen capture-to-capture agreement only 78.5 %). Absorbed exactly, never tolerated: presenter sends doubled even levels (`--step2`), decoder averages each 4×4 block and rounds to the nearest level, and the first frames after `start()` are discarded. 100 % exact, max 0, 7/7 runs at 720p and 1080p.
-3. **1000-frame gate not run yet** — needs a moving frame id plus barcode decode.
+3. **1000-frame gate** — passed 1000/1000 over the Ethernet tile feed (2026-12-16); the HDMI variant still waits on the adapter.
 
 ## Operating rules (hard-won)
 
+0. **Use the internet.** Research every blocker (vendor forums, kernel docs, DVI2RGB/Digilent threads, NVIDIA driver docs) before concluding something is hardware-only, and record what was found and tried in the docs — with the outcome. Never rebuild a wheel the web already broke.
 1. Wayland — modes via `gdctl`, never `xrandr`.
 2. On `.200` only: the connector is lit **at boot only**. Any `gdctl` call after that drops it to `disabled` and only a host reboot restores it. On `.101` the connector survives repeated `gdctl` calls, so mode can be changed at will.
 3. Mutter ignores `SDL_VIDEO_WINDOW_POS`; the window must be moved after it maps (`start_presenter.sh` does this). `xdotool search --name` returns nothing on `.101`'s GNOME build — take the id from `xwininfo -root -tree`. `pygame.FULLSCREEN` under XWayland gives a correct window geometry but a wrong scanout; use a windowed `NOFRAME` surface pinned to +0+0.

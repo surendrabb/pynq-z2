@@ -155,3 +155,32 @@ Note the decoder's output is the halved value, so the reference is compared as
   should show the ~63/255 attenuation. Not yet re-run.
 - Z2→Z2 loopback (`tests/hdmi_loopback.py`) as an independent sink check.
 - The 1,000-frame gate still has to be run with a moving frame id + barcode.
+
+---
+
+# 2026-12-16 — HDMI blocked, channel C gate run over Ethernet
+
+Splitter had not arrived and the DVI adapter is not here either, so this is the
+networked path from `quest/STREAM.md` (presenter → board TCP 9300), not the HDMI
+hop. Pulling the fake-EDID hack first: `.101` was reverted to a clean cmdline,
+rebooted, and sees the board's own EDID with 1280x720 native.
+
+| # | Test | Result |
+|---|---|---|
+| 24 | `.101` clean boot, direct cable | EDID `DGL DigilentDVI-2`, 720p60 native, connector `enabled`, `dpms On` |
+| 25 | Board `hold` against that, 720p and 1080p, after two board power-cycles | `No incoming video signal detected` on every attempt, 3+ each rate — the splitter-less HDMI path is still dead, so the defect is not the old EDID hack |
+| 26 | `DPMS Off` / `enabled: disabled` after an idle period | Padding a run with the output off costs the whole run; `idle-delay`, screensaver and sleep-inactive are now disabled on `.101` |
+| 27 | Tile feed loopback framing (`tests/test_net_tile.py`) | 17/17 checks: length, magic, crc convention, newest-wins, bad-crc stored-and-detected, reconnect |
+| 28 | Live chain, 600 tiles, quest source connected | 600 ok, 0 crc faults, 12 starved ticks before the sender connected |
+| 29 | **Gate, 1,000 tiles at 10 Hz, moving ids** | **1000/1000 ok, 0 bad, 0 repeats, 0 starved** |
+
+Notes:
+
+- Starved ticks before the first tile are warm-up, not faults; the channel now
+  reports them only once a feed has started (same idea as HDMI rule 3).
+- Board clock is unsynced (shows 2022-10-26). Fine for the gate, not for the
+  collector — needs `chrony` pointed at the Pi before Phase 2.
+- HDMI test order stands unchanged once the adapter lands: `hold`, connector
+  `enabled`, mode at 720p full, `--step2` presenter, `tile_blockmean.py`.
+  VDE-always-0 vs no-clock is now worth reading from the status GPIO, because
+  that separates framing from signal integrity (see `quest/STREAM.md`).

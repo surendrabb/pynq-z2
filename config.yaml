@@ -23,6 +23,8 @@ ports:
   tick_udp: 5000               # tick broadcast from pi
   control_tcp: 7000            # per-node start/stop/fault, JSON lines
   quest_tcp: 8765              # Quest <-> win relay, via adb reverse
+  channel_c_tcp: 9300          # presenter -> board tile feed (Ethernet channel C)
+  quest_feed_tcp: 9201         # win -> presenter reassembled frames (existing)
 
 voter:
   # 99.99th percentile of normal no-fault divergence, filled by analysis/.

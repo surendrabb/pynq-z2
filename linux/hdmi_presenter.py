@@ -27,6 +27,8 @@ import zlib
 import numpy as np
 import pygame
 
+import tile_sender
+
 W, H = 1280, 720
 TILE_X, TILE_Y, TILE_S = 64, 96, 192
 BAR_X, BAR_Y, BAR_S = 64, 40, 8
@@ -189,6 +191,9 @@ def main():
                          "frames on --quest-port instead of the dataset; runs "
                          "until killed")
     ap.add_argument("--quest-port", type=int, default=9201)
+    ap.add_argument("--net-tile", metavar="HOST:PORT",
+                    help="also feed the drawn tile to a board over TCP (channel C "
+                         "without an HDMI receiver)")
     ap.add_argument("--dump-every", type=int, default=0,
                     help="save the composed 1280x720 surface every Nth drawn frame")
     ap.add_argument("--dump-dir", default="/tmp/presenter")
@@ -208,6 +213,12 @@ def main():
     if args.quest:
         quest = QuestReceiver(args.quest_port)
         quest.start()
+
+    feed = None
+    if args.net_tile:
+        feed_host, _, feed_port = args.net_tile.rpartition(":")
+        feed = tile_sender.TileSender(feed_host, int(feed_port))
+        feed.start()
 
     w, h = (int(v) for v in args.size.lower().split("x"))
     pygame.init()
@@ -235,6 +246,8 @@ def main():
             tile = tile & 0xFE
         draw(surf, tile, fid, args.solid, args.stairs)
         pygame.display.flip()
+        if feed is not None:
+            feed.offer(fid, tile)
         if args.dump_every and fid % args.dump_every == 0:
             os.makedirs(args.dump_dir, exist_ok=True)
             pygame.image.save(surf, os.path.join(args.dump_dir, f"d{fid:05d}.png"))
@@ -251,6 +264,9 @@ def main():
                         return 0
                 clock.tick(30)
 
+    if feed is not None:
+        feed.stop()
+        print("tile feed sent=%d errors=%d" % (feed.sent, feed.errors), flush=True)
     pygame.quit()
 
 

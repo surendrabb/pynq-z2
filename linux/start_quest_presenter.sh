@@ -6,11 +6,13 @@
 # the payload out of the LSB. Runs until killed.
 #
 # Usage: start_quest_presenter.sh [quest_port] [fps]
+# NET_TILE=host:port also feeds the board over TCP (channel C without HDMI).
 set -eu
 
 OUT_X=${OUT_X:-0}
 PORT=${1:-9201}
 FPS=${2:-30}
+NET_TILE=${NET_TILE:-}
 
 DISPLAY=:0
 export DISPLAY
@@ -22,7 +24,8 @@ SDL_VIDEODRIVER=x11
 export SDL_VIDEODRIVER
 
 python3 "$(dirname "$0")/hdmi_presenter.py" --quest --quest-port "$PORT" \
-    --step2 --fps "$FPS" --dump-every 60 --dump-dir /tmp/presenter &
+    --step2 --fps "$FPS" --dump-every 60 --dump-dir /tmp/presenter \
+    ${NET_TILE:+--net-tile "$NET_TILE"} &
 pid=$!
 
 for _ in 1 2 3 4 5 6 7 8 9 10; do

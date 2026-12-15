@@ -1,37 +1,46 @@
 #!/usr/bin/env python3
-"""Channel C — HDMI capture, decode, infer, packet.
+"""Channel C — capture or tile feed, check, infer, packet.
 
-Per tick: take a frame, decode the barcode id and the payload tile, check both,
-run the model, build a result packet and send it. Any frame that fails its barcode
-crc or its payload check is counted and still reported (as a fault-status packet
-with the previous result), so a broken link is visible at the voter rather than
-silent.
+Per tick: obtain the tile and its frame id, check both, run the model, build a
+result packet and send it. Any tick that fails a check is counted and still
+reported (as a fault-status packet with the previous result), so a broken link is
+visible at the voter rather than silent.
+
+Two sources, one tail:
+
+  HDMI (default)   three captures per tick at the tile slot, barcode for the id
+                   and the crc, jitter-averaged block decode.
+  --net HOST:PORT  one tile per tick from the presenter over TCP (net_source.py).
+                   No HDMI receiver needed; id and crc arrive in the record and
+                   a bad record is rejected before it reaches the decoder.
 
 Run as root with XILINX_XRT=/usr on the board. Not the capture probe: this is the
 production loop.
 
     XILINX_XRT=/usr python3 channel_c.py --ref /tmp/ref.npy --model stub
+    XILINX_XRT=/usr python3 channel_c.py --net 192.168.1.102:9300 --model stub
 
-Timing: three captures per tick (~50 ms at 60 Hz) for the jitter-averaged decode,
+HDMI timing: three captures (~50 ms at 60 Hz) for the jitter-averaged decode,
 then inference. At the 10 Hz tick this leaves room; at 20 Hz it will not.
+--net has no jitter to average and needs a single sample.
 """
 
 import argparse
 import socket
 import sys
 import time
+import zlib
 
 sys.path.insert(0, "/home/xilinx")
 sys.path.insert(0, "/home/xilinx/ps")
 sys.setrecursionlimit(20000)
 
 import numpy as np
-from pynq.lib.video import PIXEL_RGB
-from pynq.overlays.base import BaseOverlay
 
 import barcode
 import decode_tile
 import model as models
+import net_source
 
 sys.path.insert(0, "/home/xilinx/ps/../../common")
 try:
@@ -47,7 +56,6 @@ BIND = "192.168.1.102"
 
 
 def crc16_of(tile, fid):
-    import zlib
     return zlib.crc32(fid.to_bytes(4, "big") + np.ascontiguousarray(tile).tobytes()) & 0xFFFF
 
 
@@ -56,70 +64,141 @@ def top5(logits):
     return [int(i) for i in order], [P.quantise_logit(float(logits[i])) for i in order]
 
 
+class HdmiSource:
+    name = "hdmi"
+
+    def __init__(self):
+        from pynq.lib.video import PIXEL_RGB
+        from pynq.overlays.base import BaseOverlay
+
+        base = BaseOverlay("base.bit")
+        self.hi = base.video.hdmi_in
+        self.hi.configure(PIXEL_RGB)
+        self.hi.start()
+        for _ in range(3):                # one pool buffer is never refreshed
+            self.hi.readframe()
+
+    def tick(self):
+        """(fid, tile48, ok, note) or None when the tick straddled a change."""
+        frames = [np.asarray(self.hi.readframe(), dtype=np.uint8)
+                  for _ in range(CAPTURES)]
+        # decode after all reads: decoding between reads drags past the tick
+        bcs = [barcode.decode(f) for f in frames]
+        fids = [(b["fid"] if b["ok"] else -1) for b in bcs]
+        if len(set(fids)) != 1 or fids[0] < 0:
+            return None
+        fid = fids[0]
+        tile, x0, y0, spread = decode_tile.decode(frames)
+        ok = crc16_of(tile, fid) == bcs[0]["crc16"]
+        return fid, tile, ok, "crc16 spread=%.2f at=%d,%d" % (spread, x0, y0)
+
+    def close(self):
+        self.hi.stop()
+
+
+class NetSource:
+    """Presenter tiles; the transport crc is checked here, before decoding."""
+
+    name = "net"
+
+    def __init__(self, host, port):
+        self.srv = net_source.TileServer(host, port)
+        self.srv.start()
+        self.last_seq = self.srv.mark()
+        self.stale = 0
+        self.crc_bad = 0
+        self.started = False
+
+    def tick(self):
+        seq, fid, raw, age, crc = self.srv.latest()
+        if raw is None or seq == self.last_seq:
+            self.stale += 1
+            if self.started:                 # warm-up is not a fault
+                print("starved feed stale=%d" % self.stale, flush=True)
+            return None
+        self.last_seq = seq
+        self.started = True
+        if age > net_source.STALE_S:
+            self.stale += 1
+            print("stale feed age=%.1fs" % age, flush=True)
+            return None
+        if net_source.crc_of(fid, raw) != crc:
+            self.crc_bad += 1
+            return fid, np.zeros((net_source.H, net_source.W, 3), np.uint8), False, "crc32"
+        doubled = np.frombuffer(raw, dtype=np.uint8).reshape(
+            net_source.H, net_source.W, 3)
+        # the presenter sends the drawn (doubled) levels; the payload is x//2
+        return fid, doubled >> 1, True, "tcp"
+
+    def close(self):
+        self.srv.stop()
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ref", required=True, help="N x 48 x 48 x 3 uint8 reference")
+    ap.add_argument("--ref", help="N x 48 x 48 x 3 uint8 reference rows (HDMI)")
     ap.add_argument("--model", default="stub", choices=["stub", "hls"])
+    ap.add_argument("--net", metavar="HOST:PORT",
+                    help="take tiles from a TCP feed instead of HDMI")
     ap.add_argument("--tick-hz", type=float, default=10.0)
     ap.add_argument("--frames", type=int, default=0, help="0 = forever")
     ap.add_argument("--dry-run", action="store_true", help="decode and print, no sockets")
     args = ap.parse_args()
 
-    ref = np.load(args.ref)
+    if not args.net and not args.ref:
+        ap.error("--ref is required for the HDMI path")
+
+    ref = np.load(args.ref) if args.ref else None
     net = None
     if not args.dry_run:
         net = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         net.bind((BIND, 0))
 
-    base = BaseOverlay("base.bit")
-    hi = base.video.hdmi_in
-    hi.configure(PIXEL_RGB)
-    hi.start()
-    for _ in range(3):                    # one pool buffer is never refreshed
-        hi.readframe()
+    if args.net:
+        host, _, port = args.net.rpartition(":")
+        src = NetSource(host or BIND, int(port))
+    else:
+        src = HdmiSource()
 
     mdl = models.StubModel() if args.model == "stub" else models.HlsModel(None)
 
     bad = sent = 0
+    last_fid = -1
     period = 1.0 / args.tick_hz
     while args.frames == 0 or sent + bad < args.frames:
         t_tick = time.time()
-        frames, fids = [], []
-        for _ in range(CAPTURES):
-            frames.append(np.asarray(hi.readframe(), dtype=np.uint8))
-        # decode after all reads: decoding between reads drags past the tick
-        fids = [(b["fid"] if b["ok"] else -1) for b in
-                (barcode.decode(f) for f in frames)]
-
-        if len(set(fids)) != 1 or fids[0] < 0:
-            # tick straddled a frame change, or the barcode failed the guards
-            bad += 1
-            print("skip fid=%s guard=%s" % (fids, "?"), flush=True)
+        got = src.tick()
+        if got is None:
+            if getattr(src, "started", True):     # pre-connect ticks are warm-up
+                bad += 1
+            delay = period - (time.time() - t_tick)
+            if delay > 0:
+                time.sleep(delay)
             continue
 
-        fid = fids[0]
-        first = barcode.decode(frames[0])
-        tile, x0, y0, spread = decode_tile.decode(frames)
-        expect = (ref[fid % len(ref)] >> 1).astype(np.uint8)
-        payload_ok = bool((tile == expect).all())
-        crc_ok = crc16_of(tile, fid) == first["crc16"]
+        fid, tile, ok, note = got
+        if ref is not None and tile.size:
+            expect = (ref[fid % len(ref)] >> 1).astype(np.uint8)
+            ok = ok and bool(np.array_equal(tile, expect))
+        if fid == last_fid:
+            print("repeat fid=%d (%s)" % (fid, note), flush=True)
+        last_fid = fid
 
         logits = mdl.infer(tile)
         cls, lq = top5(logits)
         pkt = P.Packet(P.CHANNEL_C, fid & 0xFFFFFFFF, time.time_ns(), cls, lq,
-                       status=P.STATUS_OK if (payload_ok and crc_ok) else P.STATUS_FAULT)
+                       status=P.STATUS_OK if ok else P.STATUS_FAULT)
         wire = pkt.encode()
         if net:
             net.sendto(wire, VOTER)
             net.sendto(wire, COLLECTOR)
 
-        if payload_ok and crc_ok:
+        if ok:
             sent += 1
         else:
             bad += 1
-            print("BAD fid=%d payload_ok=%d crc_ok=%d spread=%.2f at=%d,%d"
-                  % (fid, payload_ok, crc_ok, spread, x0, y0), flush=True)
-        if sent % 10 == 0 or not (payload_ok and crc_ok):
+            print("BAD fid=%d %s" % (fid, note), flush=True)
+        if sent % 10 == 0 or not ok:
             print("ok fid=%d top1=%d tiles_ok=%d bad=%d" % (fid, cls[0], sent, bad),
                   flush=True)
 
@@ -127,7 +206,7 @@ def main():
         if delay > 0:
             time.sleep(delay)
 
-    hi.stop()
+    src.close()
     print("DONE ok=%d bad=%d" % (sent, bad), flush=True)
 
 
