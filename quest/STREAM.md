@@ -80,6 +80,25 @@ Fix: put an **HDMI→DVI adapter** (or a DVI cable) on the host side, or an
 active/retransmitting HDMI cable. That is the documented workaround for this
 class of board, and it also removes the intermittent "worked earlier" behaviour.
 
+Software route tried and exhausted (2026-12-15): DVI-only base EDID with no CEA
+extension block installed via `drm.edid_firmware=`, plus
+`video=HDMI-A-1:640x480@60D` to force digital output. The EDID loads and the
+mode list gains 640x480, but mutter exposes only its single synthesised mode
+(`1280x960@60`), and the receiver still times out and dies. `gdctl` also cannot
+select 640x480, so mutter overrides the kernel choice.
+
+Revert with:
+
+```
+sudo sed -i 's| drm.edid_firmware=HDMI-A-1:edid/640x480.bin video=HDMI-A-1:640x480@60D||' /etc/default/grub
+sudo update-grub
+```
+
+Conclusion: NVIDIA + Z2 needs an **active** retransmitting element (adapter with
+a chip, or an HDMI splitter). A passive barrel only works if the GPU already
+frames as DVI from the EDID, which this one does not do reliably.
+
+
 ## Bench bring-up order (matters)
 
 The PYNQ only asserts HPD while its HDMI receiver is initialised, and the
