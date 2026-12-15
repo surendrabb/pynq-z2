@@ -67,3 +67,28 @@ inspection.
 
 Prerequisite: `1280x720@60` full range on `HDMI-1` and a seated cable — check
 `/sys/class/drm/card1-HDMI-A-1/status` says `connected` before starting.
+
+## Bench bring-up order (matters)
+
+The PYNQ only asserts HPD while its HDMI receiver is initialised, and the
+receiver only initialises when a source appears. So the order is fixed:
+
+1. Board: load the base overlay and keep the input retrying (see below). This
+   asserts HPD and holds it.
+2. Host: confirm `/sys/class/drm/card1-HDMI-A-1/status` is `connected` and the
+   EDID reads (vendor `DGL`, product `DigilentDVI-2`, mode 1280x720).
+3. Host: `gdctl set -L -M HDMI-1 -m 1280x720@60.000 -r full -p`.
+4. Start the presenter, then capture.
+
+If step 2 fails, nothing later can work: mutter has no connector to enable and
+the screen stays black.
+
+On the boards `pynq` is a source tree, not an installed package, so every run
+needs `PYTHONPATH=/home/xilinx` — without it the script dies instantly with
+`ModuleNotFoundError` and looks like a hang. Also discard the first two
+`readframe()` results (rule 7) and supervise the process: the VDMA wedges and
+core-dumps.
+
+`pynq1/ps/hdmi_passthrough.py` is the monitor test — HDMI IN to HDMI OUT,
+retrying forever, for isolating a cable or port without involving the host.
+
