@@ -178,8 +178,9 @@ Notes:
 
 - Starved ticks before the first tile are warm-up, not faults; the channel now
   reports them only once a feed has started (same idea as HDMI rule 3).
-- Board clock is unsynced (shows 2022-10-26). Fine for the gate, not for the
-  collector — needs `chrony` pointed at the Pi before Phase 2.
+- Board clock was unsynced (showed 2022-10-26). Fixed the same session:
+  `systemd-timesyncd` now points at the Pi (`.51`), `System clock synchronized:
+  yes`. Both boards need the same for Phase 2.
 - HDMI test order stands unchanged once the adapter lands: `hold`, connector
   `enabled`, mode at 720p full, `--step2` presenter, `tile_blockmean.py`.
   VDE-always-0 vs no-clock is now worth reading from the status GPIO, because
