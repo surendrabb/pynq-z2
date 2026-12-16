@@ -174,10 +174,16 @@ rebooted, and sees the board's own EDID with 1280x720 native.
 | 28 | Live chain, 600 tiles, quest source connected | 600 ok, 0 crc faults, 12 starved ticks before the sender connected |
 | 29 | **Gate, 1,000 tiles at 10 Hz, moving ids** | **1000/1000 ok, 0 bad, 0 repeats, 0 starved** |
 
+| 30 | **Unattended overnight endurance, same chain** | 8.6 h, **303,330 tiles ok, 0 crc faults, 0 repeats, 1 connect / 0 disconnect**, 1,947 starved ticks (0.64 %) |
+
 Notes:
 
 - Starved ticks before the first tile are warm-up, not faults; the channel now
   reports them only once a feed has started (same idea as HDMI rule 3).
+- Test 30 was run cold: nobody touched the bench for 8.6 h, the Quest app stayed
+  foregrounded at 89 % battery, and the feed never dropped. 0.64 % starved ticks
+  is scheduler/socket latency, not content loss — no ticks were lost to it and
+  none produced a wrong payload.
 - Board clock was unsynced (showed 2022-10-26). Fixed the same session:
   `systemd-timesyncd` now points at the Pi (`.51`), `System clock synchronized:
   yes`. Both boards need the same for Phase 2.
