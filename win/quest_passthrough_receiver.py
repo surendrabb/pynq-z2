@@ -20,8 +20,10 @@ fill the disk; the latest frame is always kept for the forwarder to pick up.
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import struct
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -43,6 +45,13 @@ QUALITY = 24
 FPS = 25
 
 TCP_IDLE_S = 5.0
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "common"))
+try:
+    import heartbeat
+except ImportError:                     # deployed without the repo tree
+    heartbeat = None
 
 
 @dataclass
@@ -293,6 +302,12 @@ def serve(args: argparse.Namespace) -> None:
         forwarder.start()
 
     asm = Assembler(out, forwarder, args.save_every)
+    if heartbeat is not None and not args.no_heartbeat:
+        hb = heartbeat.Heartbeat("201", "receiver",
+                                 lambda: {"frames": asm.stats.frames,
+                                          "dropped": asm.stats.dropped,
+                                          "fwd": forwarder.sent if forwarder else 0})
+        hb.start()
     if args.transport == "tcp":
         serve_tcp(args, asm)
     else:
@@ -309,6 +324,7 @@ def main() -> None:
     ap.add_argument("--out", default="runs/passthrough/frames")
     ap.add_argument("--save-every", type=int, default=0,
                     help="write every Nth frame to --out (0 = only latest.jpg)")
+    ap.add_argument("--no-heartbeat", action="store_true")
     ap.add_argument("--forward", nargs="*", default=[],
                     metavar="HOST:PORT", help="TCP sinks to forward JPEG frames to")
     args = ap.parse_args()

@@ -16,8 +16,10 @@ models exist. Same code path, same checksum.
 """
 
 import argparse
+import faulthandler
 import io
 import os
+import signal
 import socket
 import struct
 import sys
@@ -27,6 +29,7 @@ import zlib
 import numpy as np
 import pygame
 
+import heartbeat
 import tile_sender
 
 W, H = 1280, 720
@@ -105,6 +108,55 @@ class QuestReceiver(threading.Thread):
         return bytes(buf)
 
 
+class ControlReceiver(threading.Thread):
+    """Decision channel from the Pi monitor: `mode=high|low|static`.
+
+    The only actuator available without touching the headset app is our own
+    output: in `high` the tile feed (and the HDMI draw) is decimated so the board
+    and the link get every Nth tick only. The barcode id keeps counting on the
+    ticks that are drawn, so the far side sees gaps, not errors.
+    """
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.port = port
+        self._mode = "unknown"
+        self._lock = threading.Lock()
+
+    def mode(self):
+        with self._lock:
+            return self._mode
+
+    def run(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", self.port))
+        srv.listen(1)
+        print(f"control on {self.port}", flush=True)
+        while True:
+            conn, addr = srv.accept()
+            print(f"control source {addr[0]}:{addr[1]}", flush=True)
+            buf = b""
+            try:
+                while True:
+                    chunk = conn.recv(256)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        text = line.decode(errors="replace").strip()
+                        if text.startswith("mode="):
+                            with self._lock:
+                                self._mode = text[5:]
+                            print(f"control mode {self._mode}", flush=True)
+            except OSError as exc:
+                print(f"control error: {exc}", flush=True)
+            finally:
+                conn.close()
+                print("control source gone", flush=True)
+
+
 def synthetic(frame_id):
     rng = np.random.default_rng(frame_id)
     tile = rng.integers(0, 256, size=(48, 48, 3), dtype=np.uint8)
@@ -157,7 +209,8 @@ def draw(surf, tile, frame_id, solid=None, stairs=False):
     # silently. 32 blocks wide, MSB first.
     guard = [(i & 1) == 1 for i in range(32)]
     fid_bits = [((frame_id >> (31 - i)) & 1) == 1 for i in range(32)]
-    c16 = payload_crc16(tile, frame_id)
+    # crc over the *halved* tile: that is what the receiver reconstructs
+    c16 = payload_crc16(tile >> 1, frame_id)
     crc_bits = [((c16 >> (15 - i)) & 1) == 1 if i < 16 else (i & 1) == 1
                 for i in range(32)]
     draw_bar_row(surf, BAR_GUARD0, guard)
@@ -172,6 +225,7 @@ def draw(surf, tile, frame_id, solid=None, stairs=False):
 
 
 def main():
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--npy", default=None, help="N x 48 x 48 x 3 uint8 array")
     ap.add_argument("--start", type=int, default=0)
@@ -197,6 +251,8 @@ def main():
     ap.add_argument("--dump-every", type=int, default=0,
                     help="save the composed 1280x720 surface every Nth drawn frame")
     ap.add_argument("--dump-dir", default="/tmp/presenter")
+    ap.add_argument("--control", type=int, default=0,
+                    help="TCP port for monitor decisions; mode=high decimates the feed")
     ap.add_argument("--step2", action="store_true",
                     help="draw levels doubled and even (7-bit payload); the "
                          "decoder averages each 4x4 block and halves it, which "
@@ -213,6 +269,16 @@ def main():
     if args.quest:
         quest = QuestReceiver(args.quest_port)
         quest.start()
+
+    control = None
+    if args.control:
+        control = ControlReceiver(args.control)
+        control.start()
+
+    hb = heartbeat.Heartbeat("101", "presenter",
+                             lambda: {"fid": fid, "mode": control.mode() if control else "-",
+                                      "sent": feed.sent if feed else 0})
+    hb.start()
 
     feed = None
     if args.net_tile:
@@ -235,6 +301,11 @@ def main():
                 ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE
             ):
                 return 0
+        if control is not None and control.mode() == "high" and fid % 2:
+            # degraded: skip every second tick entirely (no draw, no feed)
+            fid += 1
+            clock.tick(args.fps)
+            continue
         if quest is not None:
             tile = quest.tile()
             if tile is None:

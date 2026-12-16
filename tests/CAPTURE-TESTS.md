@@ -204,3 +204,21 @@ Notes:
 
 Paper note: this removes Wi-Fi from the timing path, which is a stronger claim
 than "over Wi-Fi". It does not add HDMI.
+
+## Decision loop (same session)
+
+| # | Test | Result |
+|---|---|---|
+| 36 | Estimate SI/TI per P.910 on the live feed, 60 samples | SI 57.0–57.3, TI 1.6–2.1 on a static dim scene; tight enough to set thresholds, so median stays `low` |
+| 37 | `--force high:8` -> presenter actuator | `mode=high` reaches the presenter, presenter decimates (presenter fids step by 2) |
+| 38 | Board sees the decimated feed | tile rate halves, ids gap, **no crc faults** from gapping |
+| 39 | Collector receives decisions | JSONL lines with si/ti/mode + src, one per second |
+| 40 | Presenter restart during a feed | board re-accepts (`feed replaced`), resumes; before the accept fix a new connection queued behind the dead one and the channel starved 130 s |
+| 41 | Half-open socket (peer stopped reading) | sender watchdog reconnects in ~2 s; keepalive set on both ends |
+
+Two presenter/board defects found by this loop and fixed: single-threaded accept
+queued behind a dead socket (now replaced, with a reader thread per connection),
+and no send-progress watchdog in the tile sender (now 2 s, plus TCP keepalive).
+
+Metrics note: P.910 SI/TI are resolution-dependent (§7.8.6), so 320×180 is fixed
+for every run and stated with the numbers.

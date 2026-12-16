@@ -50,8 +50,9 @@ class TileServer(threading.Thread):
         self._crc = 0
         self._bytes = None
         self._t_rx = 0.0
-        self.connects = self.bad = 0
+        self.connects = self.bad = self.got = 0
         self.stopping = False
+        self._conn = None
 
     # -- reader side -------------------------------------------------------
     def latest(self):
@@ -79,6 +80,7 @@ class TileServer(threading.Thread):
 
     def _serve_conn(self, conn):
         conn.settimeout(CONN_IDLE_S)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         while not self.stopping:
             head = self._read(conn, HEADER.size)
             if head is None:
@@ -89,6 +91,9 @@ class TileServer(threading.Thread):
                 print("bad header magic=%r len=%d" % (magic, ln), flush=True)
                 return
             tile = self._read(conn, TILE_BYTES)
+            self.got += 1
+            if self.got % 250 == 0:
+                print("feed records %d" % self.got, flush=True)
             if tile is None:
                 self.bad += 1
                 return
@@ -103,11 +108,29 @@ class TileServer(threading.Thread):
                 self._t_rx = time.time()
                 self._seq += 1
 
+    def _read_one(self, conn, mine):
+        """Reader for one connection; exits once a newer connection replaces it."""
+        try:
+            self._serve_conn(conn)
+        except (OSError, socket.timeout) as exc:
+            print("feed error: %r" % exc, flush=True)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        finally:
+            if self._conn is mine:
+                self._conn = None
+            try:
+                conn.close()
+            except OSError:
+                pass
+            print("feed gone", flush=True)
+
     def run(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((self.bind, self.port))
-        srv.listen(1)
+        srv.listen(2)
         srv.settimeout(1.0)
         print("tile feed on %s:%d" % (self.bind, self.port), flush=True)
         while not self.stopping:
@@ -117,15 +140,18 @@ class TileServer(threading.Thread):
                 continue
             except OSError:
                 break
+            # a presenter restart must not queue behind the dead socket
+            old, self._conn = self._conn, conn
+            if old is not None:
+                print("feed replaced", flush=True)
+                try:
+                    old.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
             self.connects += 1
             print("feed from %s:%d" % addr, flush=True)
-            try:
-                self._serve_conn(conn)
-            except (OSError, socket.timeout) as exc:
-                print("feed error: %s" % exc, flush=True)
-            finally:
-                conn.close()
-                print("feed gone", flush=True)
+            threading.Thread(target=self._read_one, args=(conn, conn),
+                             daemon=True).start()
         srv.close()
 
     def stop(self):

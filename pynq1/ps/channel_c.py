@@ -26,6 +26,8 @@ then inference. At the 10 Hz tick this leaves room; at 20 Hz it will not.
 """
 
 import argparse
+import faulthandler
+import signal
 import socket
 import sys
 import time
@@ -39,6 +41,7 @@ import numpy as np
 
 import barcode
 import decode_tile
+import heartbeat
 import model as models
 import net_source
 
@@ -52,7 +55,21 @@ except ImportError:                                    # board copy
 CAPTURES = 3
 VOTER = ("192.168.1.103", 6000)
 COLLECTOR = ("192.168.1.51", 6001)
-BIND = "192.168.1.102"
+BIND = "192.168.1.102"          # default only; see --bind / local_ip()
+
+
+def local_ip():
+    """The bench address of this board, so the same file runs on either board."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.1.51", 6001))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def node_id(ip):
+    return ip.rsplit(".", 1)[-1]
 
 
 def crc16_of(tile, fid):
@@ -135,6 +152,7 @@ class NetSource:
 
 
 def main():
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--ref", help="N x 48 x 48 x 3 uint8 reference rows (HDMI)")
     ap.add_argument("--model", default="stub", choices=["stub", "hls"])
@@ -143,26 +161,37 @@ def main():
     ap.add_argument("--tick-hz", type=float, default=10.0)
     ap.add_argument("--frames", type=int, default=0, help="0 = forever")
     ap.add_argument("--dry-run", action="store_true", help="decode and print, no sockets")
+    ap.add_argument("--bind", help="bench address; default is this board's own IP")
+    ap.add_argument("--node", help="heartbeat node id; default is the last IP octet")
+    ap.add_argument("--no-heartbeat", action="store_true")
     args = ap.parse_args()
 
     if not args.net and not args.ref:
         ap.error("--ref is required for the HDMI path")
 
+    bind = args.bind or local_ip()
+    global BIND
+    BIND = bind
     ref = np.load(args.ref) if args.ref else None
     net = None
     if not args.dry_run:
         net = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        net.bind((BIND, 0))
+        net.bind((bind, 0))
 
     if args.net:
         host, _, port = args.net.rpartition(":")
-        src = NetSource(host or BIND, int(port))
+        src = NetSource(host or bind, int(port))
     else:
         src = HdmiSource()
 
     mdl = models.StubModel() if args.model == "stub" else models.HlsModel(None)
 
     bad = sent = 0
+    hb = None
+    if not args.no_heartbeat:
+        hb = heartbeat.Heartbeat(args.node or node_id(bind), "channel_c",
+                                 lambda: {"ok": sent, "bad": bad})
+        hb.start()
     last_fid = -1
     period = 1.0 / args.tick_hz
     while args.frames == 0 or sent + bad < args.frames:

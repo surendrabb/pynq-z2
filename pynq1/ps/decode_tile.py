@@ -6,6 +6,10 @@ block is exactly one source pixel. Each block is averaged over several frames
 (the link adds +-1 LSB jitter, biased upward) and then halved and rounded, which
 makes the result exact. The tile is located by search because the capture can sit
 a few pixels off nominal depending on how the window was placed.
+
+Only a cropped window around the nominal position is searched, and the frame
+stack is collapsed once, because both used to dominate the tick on the 512 MB
+board.
 """
 
 import numpy as np
@@ -15,35 +19,47 @@ SCALE = 4
 OUT = TILE_S // SCALE
 
 
-def _blocks(frame, x0, y0):
-    t = frame[y0:y0 + TILE_S, x0:x0 + TILE_S].astype(np.float32)
+def _blocks(win, x0, y0):
+    t = win[y0:y0 + TILE_S, x0:x0 + TILE_S]
     return t.reshape(OUT, SCALE, OUT, SCALE, 3).mean(axis=(1, 3))
 
 
-def decode(frames, search=8):
+def decode(frames, search=8, at=None):
     """frames: list of same-shaped uint8 frames. Returns (tile48, x0, y0, spread).
 
     spread is the mean per-block standard deviation across frames — a cheap
     health figure; a collapsed strip raises it.
     """
-    acc = np.mean(np.stack([f.astype(np.float32) for f in frames]), axis=0)
+    stack = np.stack([f.astype(np.float32) for f in frames])
+    acc = stack.mean(axis=0)
+    spread = float(stack.std(axis=0).mean()) if len(frames) > 1 else 0.0
+    del stack
+
     h, w = acc.shape[:2]
 
+    if at is not None:
+        # anchored: the caller already located the frame (barcode), and the tile
+        # moves with it, so do not wander off the 4-px block grid
+        ax, ay = at
+        blk = _blocks(acc, ax, ay)
+        dec = np.rint(blk / 2.0).clip(0, 127).astype(np.uint8)
+        return dec, ax, ay, spread
+
+    left = max(1, TILE_X - search)
+    top = max(1, TILE_Y - search)
+    win = acc[top:min(h - 1, TILE_Y + search + TILE_S),
+              left:min(w - 1, TILE_X + search + TILE_S)]
+
     best = None
-    for dy in range(-search, search + 1):
-        for dx in range(-search, search + 1):
-            x0, y0 = TILE_X + dx, TILE_Y + dy
-            if x0 < 1 or y0 < 1 or x0 + TILE_S >= w or y0 + TILE_S >= h:
-                continue
-            blk = _blocks(acc, x0, y0)
-            # the white 6x6 sentinel corner is the cheap anchor
-            anchor = (blk[0:6, 0:6].mean() - 255.0 / 2.0)
-            spread = float(np.std(np.stack([f for f in frames]), axis=0).mean())
-            # score: sentinel close to 255, and a clean, high-contrast block set
-            score = abs(anchor) + 0.05 * spread
+    for dy in range(0, win.shape[0] - TILE_S + 1):
+        for dx in range(0, win.shape[1] - TILE_S + 1):
+            blk = _blocks(win, dx, dy)
+            # sentinel corner bright AND the block set contrasty: an empty black
+            # region is dark with no contrast, the tile is bright with plenty
+            score = -(float(blk[0:6, 0:6].mean()) + 2.0 * float(blk.std()))
             if best is None or score < best[0]:
-                best = (score, x0, y0)
-    _, x0, y0 = best
-    dec = np.rint(_blocks(acc, x0, y0) / 2.0).clip(0, 127).astype(np.uint8)
-    spread = float(np.std(np.stack([f.astype(np.float32) for f in frames]), axis=0).mean())
-    return dec, x0, y0, spread
+                best = (score, dx, dy)
+
+    _, dx, dy = best
+    dec = np.rint(_blocks(win, dx, dy) / 2.0).clip(0, 127).astype(np.uint8)
+    return dec, left + dx, top + dy, spread

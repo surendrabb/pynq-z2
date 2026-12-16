@@ -25,6 +25,8 @@ ports:
   quest_tcp: 8765              # Quest <-> win relay, via adb reverse
   channel_c_tcp: 9300          # presenter -> board tile feed (Ethernet channel C)
   quest_feed_tcp: 9201         # win -> presenter reassembled frames (existing)
+  quest_sink_tcp: 9200         # win -> pi consumer (scene monitor; was passthrough_sink)
+  presenter_control_tcp: 9202  # pi monitor -> presenter decision (mode=low|high|static)
 
 voter:
   # 99.99th percentile of normal no-fault divergence, filled by analysis/.

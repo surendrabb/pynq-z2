@@ -94,6 +94,42 @@ Traps, all from the field (hand-tracking-streamer, oxrsys, MetalQuestLink):
 - TCP over USB tops out well above our 0.6 Mbit/s, but send is blocking: keep it
   off the render thread's critical path if the encode rate ever rises.
 
+## Decision loop (Pi side, 2026-12-16)
+
+The Pi is the human-side consumer, and it closes the loop instead of only
+logging.
+
+```
+frames --> pi/scene_monitor.py --(decision)--> presenter --(mode)--> decimation
+              |                    |
+              |                    +--> collector (UDP 6001, JSONL)
+              +--> runs/monitor/scene.csv
+```
+
+`pi/scene_monitor.py` computes **ITU-T P.910 §7.8** spatial and temporal
+perceptual information — SI is the spatial SD of the Sobel-filtered luma, TI the
+spatial SD of the frame-to-frame difference — on a 320×180 grey thumbnail.
+Analysis resolution is fixed because P.910 §7.8.6 makes SI/TI
+resolution-dependent. The per-second value is the mean over the decision window
+(P.910 §7.8.4 recommends the average), classified with hysteresis:
+
+```
+static  TI < 0.9
+high    SI >= 66.0 or TI >= 3.0     -> presenter decimates the tile feed
+low     otherwise
+```
+
+Thresholds come from a calibration pass (static dim scene: SI 57.0–57.3,
+TI 1.6–2.1, n=60) and the bench median stays `low`. Degradation is immediate,
+recovery waits 6 s. `--force high:8` holds a mode to exercise the actuator
+without content.
+
+The presenter exposes `--control PORT` (9202) and, in `high`, skips every second
+tick: no draw, no feed. The barcode id keeps counting on the ticks that are
+drawn, so the far side sees gaps, not errors. **This is the only actuator without
+a headset-app rebuild** — the app still receives whatever rate the presenter
+sends.
+
 ## Pi sink
 
 `pi/passthrough_sink.py` — TCP :9200, `latest.jpg` plus `--save-every`.

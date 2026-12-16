@@ -7,7 +7,7 @@ nothing diverges: the canonical files stay where they belong
 Topology — two transports at the head, pick one:
 
 ```
-Quest --UDP 9100 over Wi-Fi-----------> PC --TCP 9200--> pi (files)
+Quest --UDP 9100 over Wi-Fi-----------> PC --TCP 9200--> pi (scene monitor)
 Quest --USB adb reverse tcp:9100------> PC --TCP 9201--> bench2 presenter
                                                           |--TCP 9300--> pynq2 channel_c
                                                           +--HDMI--> (dead until the DVI adapter)
@@ -43,6 +43,18 @@ python win\quest_passthrough_receiver.py --listen 192.168.8.7 --port 9100 ^
 ```
 
 Either way it forwards to both sinks. Leave it running.
+
+The Pi side of 9200 is `pi/scene_monitor.py` (complexity -> decision ->
+presenter control), not the old file sink; start the collector first so
+decisions are recorded:
+
+```
+python3 pi/collector.py --out runs/collector &
+python3 pi/scene_monitor.py &
+```
+
+The presenter must run with `--control 9202` for the actuator half to do
+anything (`start_quest_presenter.sh` sets it by default).
 
 ## 3. Pi sink (on the Pi)
 

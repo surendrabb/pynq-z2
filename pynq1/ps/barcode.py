@@ -35,48 +35,44 @@ def _row_bits(frame, x0, y0):
 
 
 def _score(frame, x0, dy):
+    """Mean agreement of BOTH guard rows.
+
+    One guard alone is not selective: the white frame line the presenter draws
+    above the barcode scores a perfect guard on its own and used to capture the
+    search. Two guard rows 24 px apart cannot both be faked by a single line.
+    """
     g0 = _row_bits(frame, x0, GUARD0 + dy)
     g1 = _row_bits(frame, x0, GUARD1 + dy)
-    return (g0 == GUARD).mean() * 0.5 + (g1 == GUARD).mean() * 0.5
-
-
-def _score(frame, x0, dy):
-    g0 = _row_bits(frame, x0, GUARD0 + dy)
-    return float((g0 == GUARD).mean())
+    return 0.5 * float((g0 == GUARD).mean()) + 0.5 * float((g1 == GUARD).mean())
 
 
 def locate(frame):
-    """Return (dy, dx, guard_score). Coarse pass, refine, with an early exit.
+    """Return (dy, dx, guard_score).
 
-    Scores the top guard row only during the scan (the bottom one is checked
-    once, on the winner) to keep the cost inside a 10 Hz tick.
+    The guard row is 8 px tall and the sampler uses the inner 6 rows, so every
+    offset within +-3 scores the same 1.0 — a plateau, not a peak. Taking the
+    first hit therefore reads the id and crc up to 3 px off (into the adjacent
+    guard row). The plateau centre is the real row, so candidates within a
+    tolerance of the best score are collected and their median is used.
     """
     h, w = frame.shape[:2]
-    best = (-1.0, 0, 0)
-    for dy in range(-8, 9, 3):
-        if GUARD1 + dy + 7 >= h:
+    scored = []
+    best = -1.0
+    for dy in range(-8, 9):
+        if GUARD1 + dy + 7 >= h or GUARD0 + dy < 1:
             continue
-        for dx in range(-8, 9, 3):
-            if BAR_X + dx + WIDTH >= w or BAR_X + dx < 0:
+        for dx in range(-8, 9):
+            if BAR_X + dx + WIDTH >= w or BAR_X + dx < 1:
                 continue
             s = _score(frame, BAR_X + dx, dy)
-            if s > best[0]:
-                best = (s, dx, dy)
-                if s >= 0.99:
-                    break
-        if best[0] >= 0.99:
-            break
-    _, bx, by = best
-    for dy in range(by - 1, by + 2):
-        if GUARD1 + dy + 7 >= h:
-            continue
-        for dx in range(bx - 1, bx + 2):
-            if BAR_X + dx + WIDTH >= w or BAR_X + dx < 0:
-                continue
-            s = _score(frame, BAR_X + dx, dy)
-            if s > best[0]:
-                best = (s, dx, dy)
-    return best[2], best[1], best[0]
+            scored.append((s, dx, dy))
+            if s > best:
+                best = s
+
+    near = [(dx, dy) for s, dx, dy in scored if s >= best - 0.02]
+    dy = int(round(float(np.median([n[1] for n in near]))))
+    dx = int(round(float(np.median([n[0] for n in near]))))
+    return dy, dx, best
 
 
 def decode(frame, min_guard=0.94):

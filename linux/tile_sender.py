@@ -44,6 +44,7 @@ class TileSender(threading.Thread):
         self.addr = (host, port)
         self._lock = threading.Lock()
         self._pending = None
+        self._pending_since = 0.0
         self._conn = None
         self.sent = self.errors = 0
         self.stopping = False
@@ -51,11 +52,21 @@ class TileSender(threading.Thread):
     def offer(self, fid, tile):
         rec = record(fid, tile)                 # crc on the caller's thread
         with self._lock:
+            if self._pending is None:
+                self._pending_since = time.monotonic()
             self._pending = rec
 
     def _connect(self):
         s = socket.create_connection(self.addr, timeout=3.0)
         s.settimeout(3.0)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for opt, val in (("TCP_KEEPIDLE", 2), ("TCP_KEEPINTVL", 2),
+                         ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, opt):
+                try:
+                    s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+                except OSError:
+                    pass
         print("tile feed -> %s:%d" % self.addr, flush=True)
         return s
 
@@ -63,7 +74,13 @@ class TileSender(threading.Thread):
         while not self.stopping:
             with self._lock:
                 rec, self._pending = self._pending, None
+                stuck = rec is None and self._conn is not None and                     self._pending_since and                     time.monotonic() - self._pending_since > 2.0
             if rec is None:
+                if stuck:
+                    # a peer that stopped reading will never error on its own
+                    print("tile feed stalled, reconnecting", flush=True)
+                    self.errors += 1
+                    self._close()
                 time.sleep(0.002)
                 continue
             try:
@@ -81,6 +98,14 @@ class TileSender(threading.Thread):
                         pass
                 self._conn = None
                 time.sleep(0.5)
+
+    def _close(self):
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except OSError:
+                pass
+        self._conn = None
 
     def stop(self):
         self.stopping = True
