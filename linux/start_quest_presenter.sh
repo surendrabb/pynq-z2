@@ -15,6 +15,9 @@ FPS=${2:-30}
 NET_TILE=${NET_TILE:-}
 CONTROL=${CONTROL:-9202}
 SIZE=${SIZE:-1280x720}
+NPY=${NPY:-}
+SRC="--quest --quest-port $PORT"
+[ -n "$NPY" ] && SRC="--npy $NPY"
 
 DISPLAY=:0
 export DISPLAY
@@ -25,7 +28,7 @@ export XAUTHORITY
 SDL_VIDEODRIVER=x11
 export SDL_VIDEODRIVER
 
-python3 "$(dirname "$0")/hdmi_presenter.py" --quest --quest-port "$PORT" \
+python3 "$(dirname "$0")/hdmi_presenter.py" $SRC \
     --step2 --fps "$FPS" --dump-every 60 --dump-dir /tmp/presenter \
     --control "$CONTROL" --size "$SIZE" ${NET_TILE:+--net-tile "$NET_TILE"} &
 pid=$!

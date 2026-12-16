@@ -323,7 +323,7 @@ def main():
             os.makedirs(args.dump_dir, exist_ok=True)
             pygame.image.save(surf, os.path.join(args.dump_dir, f"d{fid:05d}.png"))
         print(f"{fid},{zlib.crc32(tile.tobytes()) & 0xFFFFFFFF},"
-              f"{payload_crc16(tile, fid)}", flush=True)
+              f"{payload_crc16(tile >> 1, fid)}", flush=True)
         fid += 1
         clock.tick(args.fps)
         if args.hold and not args.quest and fid >= end:

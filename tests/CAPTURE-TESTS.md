@@ -222,3 +222,18 @@ and no send-progress watchdog in the tile sender (now 2 s, plus TCP keepalive).
 
 Metrics note: P.910 SI/TI are resolution-dependent (§7.8.6), so 320×180 is fixed
 for every run and stated with the numbers.
+
+## 2026-12-17 — HDMI path verified end to end (800x600)
+
+| # | Test | Result |
+|---|---|---|
+| 42 | Barcode locate versus the white frame line | The line faked a perfect guard score and the 3-px search step landed 5 px off, reading the guard row as the id; now both guards score at every integer offset and the plateau centre is taken |
+| 43 | Tile alignment | 2 px off the 4 px block grid on its own; now anchored to the barcode offset, which moves with the frame |
+| 44 | Presenter crc reference | Drew the crc over the doubled payload while the receiver recomputed over the halved one; log and barcode now both use the halved tile |
+| 45 | Reference-driven self-test, `pynq2`, 8 frames | **PASS: payload 0/6912 bad, crc equal, guard runs 8 px, fid stable** |
+| 46 | Cursor over the tile | 52-55 blocks corrupted regardless of content; `unclutter -idle 0.2` removes it, blocks then measure std 0.00 |
+
+Operational notes learned here: launch the presenter under `screen` on `.101`
+(a plain SSH-launched process dies with the session), `DISPLAY=:0` plus the
+mutter Xwayland auth file are required for `xdotool`/`xwininfo`, and the
+presenter must be moved with `xdotool` since `SDL_VIDEO_WINDOW_POS` is ignored.

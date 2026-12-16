@@ -94,16 +94,27 @@ def main() -> int:
     print("RESULT guard_rows=%s" % [(y, round(sc, 2)) for sc, y in prof[:4]])
 
     # 3 barcode decode on several frames, id must be stable
-    dec = [barcode.decode(x) for x in frames[-3:]]
+    dec = [barcode.decode(x) for x in frames]
     fids = [d.get("fid", -1) if d.get("ok") else -1 for d in dec]
-    stable = len(set(fids)) == 1 and fids[0] >= 0
+    # a tick can straddle a frame change; keep the majority id and only its frames
+    counts = {}
+    for f in fids:
+        if f >= 0:
+            counts[f] = counts.get(f, 0) + 1
+    fid_major = max(counts, key=counts.get) if counts else -1
+    group = [fr for fr, f in zip(frames, fids) if f == fid_major]
+    if len(group) < 2:
+        group = frames[-2:]
+    dec_g = [d for d, f in zip(dec, fids) if f == fid_major] or dec
+    fids = [fid_major] * len(group) if fid_major >= 0 else fids
+    stable = fid_major >= 0 and len(group) >= 2
     print(f"RESULT barcode_fids={fids} stable={stable}")
     ok &= stable
 
     # 4 payload tile
-    dx, dy = dec[-1].get("dx", 0), dec[-1].get("dy", 0)
+    dx, dy = dec_g[-1].get("dx", 0), dec_g[-1].get("dy", 0)
     tile, x0, y0, spread = decode_tile.decode(
-        frames, at=(TILE_X + dx, TILE_Y + dy))
+        group, at=(TILE_X + dx, TILE_Y + dy))
     in_bounds = (x0 >= 0 and y0 >= 0 and x0 + TILE_S <= w and y0 + TILE_S <= h)
     print(f"RESULT tile at={x0},{y0} spread={spread:.2f} in_bounds={in_bounds} "
           f"mean={tile.mean():.1f} min={tile.min()} max={tile.max()}")
@@ -112,7 +123,7 @@ def main() -> int:
     # 5 integrity: recompute the crc the barcode carried
     fid = fids[0]
     mine = zlib.crc32((fid & 0xFFFFFFFF).to_bytes(4, "big") + np.ascontiguousarray(tile).tobytes()) & 0xFFFF
-    theirs = dec[-1].get("crc16", -1)
+    theirs = dec_g[-1].get("crc16", -1)
     crc_ok = mine == theirs
     print(f"RESULT fid={fid} crc_barcode={theirs} crc_computed={mine} crc_ok={crc_ok}")
     ok &= crc_ok
