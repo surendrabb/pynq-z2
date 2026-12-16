@@ -5,6 +5,10 @@ protocol and the bring-up order. This file is state, not design.
 
 ## What works, verified
 
+- **USB head (2026-12-16):** app dials 127.0.0.1 over `adb reverse tcp:9100`,
+  frames arrive at 6 fps, chain runs end to end, stall recovery verified by
+  force-stop. `win/start_usb_chain.cmd` is the launcher; `.101` and `.103`
+  unchanged. Wi-Fi UDP remains the fallback.
 - Quest 3 (Horizon OS v210, `192.168.8.35`) runs `com.ieee.bench.passthroughstream`
   and streams 1280×720 JPEG at ~6 fps over UDP 9100 with 0 dropped frames.
 - PC receiver reassembles, keeps `latest.jpg`, and forwards over the bench NIC to

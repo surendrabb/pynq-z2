@@ -19,7 +19,8 @@ stop() { local host=$1 user=$2 key=$3 pass=$4 cmd=$5
 stop "$PI_HOST" ben "$PI_KEY" "${PASS_PI:-}" "pkill -f passthrough_sink.py"
 stop "$BENCH_HOST" ben "$BENCH_KEY" "${PASS_BENCH:-}" "pkill -f hdmi_presenter.py"
 stop "$BOARD_HOST" xilinx "$BOARD_KEY" "${PASS_BOARD:-}" \
-    "echo ${PASS_BOARD:-} | sudo -S -p '' pkill -f hdmi_hpd_hold.py; pkill -f hdmi_passthrough.py"
+    "echo ${PASS_BOARD:-} | sudo -S -p '' pkill -f hdmi_hpd_hold.py; pkill -f channel_c.py; pkill -f hdmi_passthrough.py"
 
 adb shell am force-stop com.ieee.bench.passthroughstream 2>/dev/null || true
+adb reverse --remove-all 2>/dev/null || true
 echo "stopped"

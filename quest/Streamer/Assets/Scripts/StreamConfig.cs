@@ -11,6 +11,7 @@ namespace Bench.Stream
     /// </summary>
     public static class StreamConfig
     {
+        const string KTransport = "stream.transport";
         const string KHost = "stream.host";
         const string KPort = "stream.port";
         const string KFps = "stream.fps";
@@ -18,6 +19,7 @@ namespace Bench.Stream
         const string KWidth = "stream.width";
         const string KHeight = "stream.height";
 
+        public static string Transport { get; private set; } = "udp";
         public static string Host { get; private set; } = "192.168.8.7";
         public static int Port { get; private set; } = 9100;
         public static int Fps { get; private set; } = 10;
@@ -31,6 +33,7 @@ namespace Bench.Stream
         {
             if (Loaded) return;
 
+            Transport = PlayerPrefs.GetString(KTransport, Transport);
             Host = PlayerPrefs.GetString(KHost, Host);
             Port = PlayerPrefs.GetInt(KPort, Port);
             Fps = PlayerPrefs.GetInt(KFps, Fps);
@@ -44,6 +47,8 @@ namespace Bench.Stream
                 using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
                 using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
                 using var intent = activity.Call<AndroidJavaObject>("getIntent");
+                string transport = intent.Call<string>("getStringExtra", "transport");
+                if (!string.IsNullOrEmpty(transport)) Transport = transport;
                 string host = intent.Call<string>("getStringExtra", "host");
                 if (!string.IsNullOrEmpty(host)) Host = host;
                 Port = ExtraInt(intent, "port", Port);
@@ -64,6 +69,7 @@ namespace Bench.Stream
             Width = Mathf.Clamp(Width, 320, 1920);
             Height = Mathf.Clamp(Height, 240, 1080);
 
+            PlayerPrefs.SetString(KTransport, Transport);
             PlayerPrefs.SetString(KHost, Host);
             PlayerPrefs.SetInt(KPort, Port);
             PlayerPrefs.SetInt(KFps, Fps);
@@ -73,7 +79,7 @@ namespace Bench.Stream
             PlayerPrefs.Save();
 
             Loaded = true;
-            Debug.Log($"stream config {Host}:{Port} {Width}x{Height} @{Fps}fps q{Quality}");
+            Debug.Log($"stream config {Transport} {Host}:{Port} {Width}x{Height} @{Fps}fps q{Quality}");
         }
 
 #if UNITY_ANDROID && !UNITY_EDITOR

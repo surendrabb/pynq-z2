@@ -5,6 +5,15 @@ PYNQ HDMI capture. This is the *transport* layer only; nothing here decides
 what the pixels mean.
 
 ```
+Quest (Unity) --UDP 9100 (Wi-Fi) or TCP 9100 (USB adb reverse)--> win
+                                                         |  (reassemble)
+                                                         |--TCP 9200--> pi
+                                                         +--TCP 9201--> bench2
+```
+
+Legacy shape (Wi-Fi only; see "USB transport" for the wired head):
+
+```
 Quest (Unity, UDP 9100) --> win (reassemble, latest.jpg, TCP fan-out)
                                  |--> pi :9200      (passthrough_sink.py -> files)
                                  |--> bench2 :9201  (hdmi_presenter.py --quest)
@@ -52,6 +61,38 @@ python win/quest_passthrough_receiver.py --listen 192.168.8.7 --port 9100 \
 
 `--save-every N` writes every Nth frame. Forwarding reconnects and drops frames
 while a sink is down; it never blocks the receive path.
+
+## USB transport (preferred, built 2026-12-16)
+
+The headset is tethered and the app dials `127.0.0.1`; `adb reverse` carries it
+over the cable. No Wi-Fi, no airtime, and the headset charges while streaming.
+
+```
+adb reverse tcp:9100 tcp:9100
+adb shell pm grant com.ieee.bench.passthroughstream horizonos.permission.HEADSET_CAMERA
+adb shell am start -n com.ieee.bench.passthroughstream/com.unity3d.player.UnityPlayerGameActivity     --es transport tcp --es host 127.0.0.1 --ei port 9100 --ei fps 10
+python win/quest_passthrough_receiver.py --transport tcp --listen 127.0.0.1 --port 9100     --forward 192.168.1.51:9200 192.168.1.101:9201
+```
+
+`win/quest_usb_link.py` (wrapped by `win/start_usb_chain.cmd`) does the arming,
+launching and recovery; do not arm the tunnel by hand for a real run.
+
+The record format is unchanged: TCP just concatenates the same chunks, so the
+receiver parses both transports with one code path and `channel_c.py` needs no
+knowledge of the transport at all.
+
+Traps, all from the field (hand-tracking-streamer, oxrsys, MetalQuestLink):
+
+- **adbd drops reverse mappings** whenever its host connection closes (replug,
+  reboot, adbd restart). The supervisor re-arms on a timer and logs it; never
+  assume a mapping survives.
+- **Horizon OS revokes camera access when the headset comes off.** The app keeps
+  reporting `IsPlaying` with a dead image. Detect on the JPEG stream stalling,
+  not on any app state, and relaunch — the supervisor does exactly that.
+- **Restart after reinstalling the APK**: the old bound socket lingers in
+  TIME_WAIT for a few seconds, so the first start can hit `EADDRINUSE`.
+- TCP over USB tops out well above our 0.6 Mbit/s, but send is blocking: keep it
+  off the render thread's critical path if the encode rate ever rises.
 
 ## Pi sink
 

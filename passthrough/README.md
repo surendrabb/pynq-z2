@@ -4,12 +4,18 @@ One script per node, in bring-up order. These only wrap the real code, so
 nothing diverges: the canonical files stay where they belong
 (`win/`, `pi/`, `linux/`, `pynq1/ps/`, `quest/Streamer`).
 
-Topology:
+Topology — two transports at the head, pick one:
 
 ```
-Quest --UDP 9100--> PC --TCP 9200--> pi (files)
-                        --TCP 9201--> bench2 (tile on HDMI) --> pynq1 channel_c.py
+Quest --UDP 9100 over Wi-Fi-----------> PC --TCP 9200--> pi (files)
+Quest --USB adb reverse tcp:9100------> PC --TCP 9201--> bench2 presenter
+                                                          |--TCP 9300--> pynq2 channel_c
+                                                          +--HDMI--> (dead until the DVI adapter)
 ```
+
+The USB head is the default for bench runs: no airtime, no Wi-Fi in the timing
+path, and the headset charges. Use `win/start_usb_chain.cmd` for it; the
+Wi-Fi path stays as the fallback.
 
 ## 1. Deploy (PC, once per change)
 
@@ -22,11 +28,21 @@ makes the launchers executable. Add `--start` to also bring the sinks up.
 
 ## 2. PC receiver
 
+Wired (preferred) — arms `adb reverse tcp:9100`, launches the app against
+`127.0.0.1`, re-arms the tunnel and relaunches on stalls:
+
 ```
-passthrough/start_pc.cmd          # or ./passthrough/start_pc.sh
+win/start_usb_chain.cmd
 ```
 
-Binds 192.168.8.7:9100 and forwards to both sinks. Leave it running.
+Wireless fallback — binds 192.168.8.7:9100:
+
+```
+python win\quest_passthrough_receiver.py --listen 192.168.8.7 --port 9100 ^
+    --forward 192.168.1.51:9200 192.168.1.101:9201
+```
+
+Either way it forwards to both sinks. Leave it running.
 
 ## 3. Pi sink (on the Pi)
 

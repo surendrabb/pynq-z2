@@ -191,3 +191,16 @@ Notes:
   `enabled`, mode at 720p full, `--step2` presenter, `tile_blockmean.py`.
   VDE-always-0 vs no-clock is now worth reading from the status GPIO, because
   that separates framing from signal integrity (see `quest/STREAM.md`).
+
+## USB head (same session)
+
+| # | Test | Result |
+|---|---|---|
+| 31 | `adb reverse tcp:9100` + TCP receiver on loopback, app launched with `transport tcp` | frames arrive, 1280x720 q75, 6 fps, forwarder to `.101` connected |
+| 32 | Board consumption over that head | `tiles_ok` climbing, 0 crc faults |
+| 33 | `adb reverse` raw round trip (12 B through a loopback listener) | delivered — the tunnel is sound, not just "connected" |
+| 34 | Force-stop the app mid-run | supervisor detected the stall, relaunched, stream resumed; first build's stall timer was broken (monotonic vs epoch) and was fixed |
+| 35 | RNDIS/USB tethering instead of adb reverse | `svc usb setFunctions` is a no-op on Horizon OS, `sys.usb.config` needs root → not used; also `adb reverse` is TCP-only, so UDP needs the app change anyway |
+
+Paper note: this removes Wi-Fi from the timing path, which is a stronger claim
+than "over Wi-Fi". It does not add HDMI.

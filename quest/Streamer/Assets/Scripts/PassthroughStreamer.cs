@@ -59,8 +59,8 @@ namespace Bench.Stream
 
             try
             {
-                _sender = new FrameSender(StreamConfig.Host, StreamConfig.Port);
-                Debug.Log($"[stream] sender ready {StreamConfig.Host}:{StreamConfig.Port}");
+                _sender = new FrameSender(StreamConfig.Host, StreamConfig.Port, StreamConfig.Transport);
+                Debug.Log($"[stream] sender ready {StreamConfig.Transport} {StreamConfig.Host}:{StreamConfig.Port}");
             }
             catch (Exception e)
             {
@@ -242,7 +242,7 @@ namespace Bench.Stream
             {
                 _nextLogTime = Time.unscaledTime + 2f;
                 Debug.Log($"[stream] {Status} frames={FramesEncoded} fail={EncodeFailures} " +
-                          $"last={LastJpegBytes}B err={_sender.LastError}");
+                          $"last={LastJpegBytes}B conn={_sender.Connected} err={_sender.LastError}");
             }
         }
 
