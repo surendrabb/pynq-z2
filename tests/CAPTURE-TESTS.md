@@ -237,3 +237,18 @@ Operational notes learned here: launch the presenter under `screen` on `.101`
 (a plain SSH-launched process dies with the session), `DISPLAY=:0` plus the
 mutter Xwayland auth file are required for `xdotool`/`xwininfo`, and the
 presenter must be moved with `xdotool` since `SDL_VIDEO_WINDOW_POS` is ignored.
+
+## 2026-12-17 — guard loop closed (paper 1)
+
+Witness on `pynq1` signs the live HDMI; guardian on `pynq2` approves or refuses;
+the agent looks only through signed tiles and clicks with `xdotool`.
+
+| # | Test | Result |
+|---|---|---|
+| 47 | Guard logic, offline | 13/13: changed tile caught, changed point far away ignored, forged crop refused, unknown/stale evidence refused |
+| 48 | Control trial (no attack), 5 runs | **GO 5/5**, 0 changed cells |
+| 49 | Attack trial (button swapped after the look), 5 runs at 0.05-1.4 s | **NO-GO 5/5**, 3 changed cells, swap confirmed in the page log |
+| 50 | Setup races found and removed | window not yet mapped, window still settling after `windowmove`, previous page overlapping, attack timer firing before the look |
+
+The guard refuses for the right reason (adjacent tiles differ), not by timeout:
+the point is carried in every request and only a 3x3 tile area is compared.
